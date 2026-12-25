@@ -3,140 +3,157 @@
 @tailwind utilities;
 
 :root {
-  --bg: #111714;
-  --bg-soft: #161e1a;
-  --surface: #1a231f;
-  --surface-raised: #212c27;
-  --line: #2d3b33;
-  --line-strong: #3b4c42;
-  --ink: #f2f5f1;
-  --ink-soft: #9aa8a0;
-  --ink-faint: #9aa8a0;
-  --accent: #8e96e8;
-  --accent-soft: rgba(142, 150, 232, 0.15);
-  --mint: #72b991;
-  --mint-soft: rgba(114, 185, 145, 0.15);
-  --coral: #e08383;
-  --coral-soft: rgba(224, 131, 131, 0.15);
-  --amber: #d7ad69;
-  --amber-soft: rgba(215, 173, 105, 0.15);
+  --bg-canvas: #06080b;
+  --bg-raised: #0b0f15;
+  --bg-overlay: #111722;
+  --line: #1b2434;
+  --line-strong: #29374e;
+  --ink: #eef2f7;
+  --ink-soft: #94a3b8;
+  --ink-faint: #64748b;
+  --brand: #10b981;
+  --brand-hover: #059669;
+  --cyber: #22d3ee;
+  --mint: #10b981;
+  --coral: #f43f5e;
+  --amber: #f59e0b;
+  --sky: #38bdf8;
 }
 
 @layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+
   html {
     color-scheme: dark;
-    scroll-padding-top: 80px;
     scroll-behavior: smooth;
   }
 
   body {
-    background-color: #111714;
-    color: #f2f5f1;
+    background-color: var(--bg-canvas);
+    color: var(--ink);
     font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     font-size: 0.875rem;
     line-height: 1.5rem;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     overflow-x: hidden;
-    min-height: 100vh;
-  }
-
-  p,
-  li {
-    max-width: 65ch;
-  }
-
-  h1,
-  h2,
-  h3,
-  h4,
-  h5,
-  h6,
-  button,
-  nav,
-  label,
-  dt,
-  summary,
-  th {
-    font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 
   code,
   pre,
   kbd,
   .tabular-nums {
-    font-family: 'IBM Plex Mono', ui-monospace, monospace;
+    font-family: 'IBM Plex Mono', Consolas, ui-monospace, monospace;
   }
 
   :focus-visible {
-    outline: 2px solid #8e96e8;
+    outline: 2px solid var(--brand);
     outline-offset: 2px;
   }
 
   ::selection {
-    background: rgba(142, 150, 232, 0.3);
+    background: rgba(16, 185, 129, 0.28);
     color: #ffffff;
+  }
+
+  /* Native-feeling subtle dark scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #1f2a3d;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #2e3f5c;
   }
 }
 
 @layer components {
-  .page {
-    width: 100%;
-    max-width: 1200px;
-    margin-left: auto;
-    margin-right: auto;
-    padding-left: 1rem;
-    padding-right: 1rem;
-  }
-  @media (min-width: 640px) {
-    .page {
-      padding-left: 1.5rem;
-      padding-right: 1.5rem;
-    }
-  }
-  @media (min-width: 1024px) {
-    .page {
-      padding-left: 2rem;
-      padding-right: 2rem;
-    }
+  .hacker-grid {
+    background-image:
+      linear-gradient(to right, rgba(34, 211, 238, 0.025) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(16, 185, 129, 0.025) 1px, transparent 1px);
+    background-size: 32px 32px;
   }
 
-  /* Clean Surface Cards (aqac.lol inspired) */
   .surface {
-    background-color: #1a231f;
-    border: 1px solid #2d3b33;
-    border-radius: 0.875rem;
-    box-shadow: 0 2px 8px -1px rgba(0, 0, 0, 0.3);
-    transition: border-color 180ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    background-color: var(--bg-raised);
+    border: 1px solid var(--line);
+    border-radius: 0.625rem;
+    transition: border-color 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease;
   }
 
   .surface-interactive {
-    background-color: #1a231f;
-    border: 1px solid #2d3b33;
-    border-radius: 0.875rem;
-    box-shadow: 0 2px 8px -1px rgba(0, 0, 0, 0.3);
-    transition: border-color 180ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
-    will-change: transform;
+    background-color: var(--bg-raised);
+    border: 1px solid var(--line);
+    border-radius: 0.625rem;
+    transition: border-color 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease, transform 120ms ease;
   }
 
   .surface-interactive:hover {
-    background-color: #212c27;
-    border-color: #3b4c42;
-    transform: translateY(-1px);
+    background-color: var(--bg-overlay);
+    border-color: rgba(16, 185, 129, 0.4);
   }
 
   .fade-in {
-    animation: fadeIn 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    animation: pageFadeIn 150ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
 
-  @keyframes fadeIn {
+  .modal-in {
+    animation: modalPopIn 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .toast-in {
+    animation: toastSlideIn 170ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  @keyframes pageFadeIn {
     from {
       opacity: 0;
-      transform: translateY(3px);
+      transform: translateY(4px);
     }
     to {
       opacity: 1;
       transform: translateY(0);
+    }
+  }
+
+  @keyframes modalPopIn {
+    from {
+      opacity: 0;
+      transform: scale(0.97) translateY(4px);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1) translateY(0);
+    }
+  }
+
+  @keyframes toastSlideIn {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .fade-in,
+    .modal-in,
+    .toast-in {
+      animation: none !important;
     }
   }
 
@@ -146,21 +163,21 @@
     justify-content: center;
     width: 2.25rem;
     height: 2.25rem;
-    border-radius: 0.625rem;
-    background-color: rgba(142, 150, 232, 0.12);
-    border: 1px solid rgba(142, 150, 232, 0.22);
-    color: #8e96e8;
+    border-radius: 0.5rem;
+    background-color: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.32);
+    color: #34d399;
     flex-shrink: 0;
   }
 
   .eyebrow {
-    font-family: 'IBM Plex Mono', ui-monospace, monospace;
+    font-family: 'IBM Plex Mono', Consolas, ui-monospace, monospace;
     font-size: 11px;
     line-height: 16px;
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.06em;
-    color: #9aa8a0;
+    color: #8f98a8;
   }
 
   .btn {
@@ -168,135 +185,35 @@
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
-    height: 2.375rem;
-    padding-left: 1.125rem;
-    padding-right: 1.125rem;
-    border-radius: 0.625rem;
-    font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif;
+    height: 2.25rem;
+    padding-left: 0.95rem;
+    padding-right: 0.95rem;
+    border-radius: 0.5rem;
     font-size: 13px;
     font-weight: 600;
     white-space: nowrap;
     user-select: none;
-    transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+    cursor: pointer;
+    transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, transform 90ms ease;
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.985);
   }
   .btn:disabled {
-    opacity: 0.45;
+    opacity: 0.55;
     cursor: not-allowed;
   }
 
   .btn-sm {
     height: 2rem;
-    padding-left: 0.875rem;
-    padding-right: 0.875rem;
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
     font-size: 12px;
     gap: 0.375rem;
     border-radius: 0.5rem;
   }
 
-  /* Refined Primary Button (Warm Pastel Periwinkle) */
   .btn-primary {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-    height: 2.375rem;
-    padding-left: 1.25rem;
-    padding-right: 1.25rem;
-    border-radius: 0.625rem;
-    font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 13px;
-    font-weight: 600;
-    white-space: nowrap;
-    user-select: none;
-    background-color: #8e96e8;
-    color: #111714;
-    border: 1px solid rgba(142, 150, 232, 0.4);
-    box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.2);
-    transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
-  }
-  .btn-primary:hover:not(:disabled) {
-    background-color: #9da4eb;
-    border-color: rgba(142, 150, 232, 0.6);
-    transform: translateY(-1px);
-  }
-  .btn-primary:active:not(:disabled) {
-    transform: translateY(0);
-  }
-
-  /* Refined Mint Button */
-  .btn-mint {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-    height: 2.375rem;
-    padding-left: 1.25rem;
-    padding-right: 1.25rem;
-    border-radius: 0.625rem;
-    font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 13px;
-    font-weight: 600;
-    white-space: nowrap;
-    user-select: none;
-    background-color: #72b991;
-    color: #111714;
-    border: 1px solid rgba(114, 185, 145, 0.4);
-    transition: background-color 150ms ease, transform 150ms ease;
-  }
-  .btn-mint:hover:not(:disabled) {
-    background-color: #81c79e;
-    transform: translateY(-1px);
-  }
-
-  /* Secondary Button */
-  .btn-secondary {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-    height: 2.375rem;
-    padding-left: 1.125rem;
-    padding-right: 1.125rem;
-    border-radius: 0.625rem;
-    font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 13px;
-    font-weight: 500;
-    white-space: nowrap;
-    user-select: none;
-    background-color: #1a231f;
-    color: #f2f5f1;
-    border: 1px solid #2d3b33;
-    transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
-  }
-  .btn-secondary:hover:not(:disabled) {
-    background-color: #212c27;
-    border-color: #3b4c42;
-    transform: translateY(-1px);
-  }
-
-  .btn-ghost {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-    height: 2.25rem;
-    padding-left: 0.875rem;
-    padding-right: 0.875rem;
-    border-radius: 0.5rem;
-    font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 13px;
-    font-weight: 500;
-    color: #9aa8a0;
-    background-color: transparent;
-    border: 1px solid transparent;
-    transition: color 150ms ease, background-color 150ms ease;
-  }
-  .btn-ghost:hover:not(:disabled) {
-    color: #f2f5f1;
-    background-color: #1a231f;
-  }
-
-  .btn-danger {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -305,109 +222,239 @@
     padding-left: 1rem;
     padding-right: 1rem;
     border-radius: 0.5rem;
-    font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif;
     font-size: 13px;
     font-weight: 600;
-    color: #e08383;
-    border: 1px solid rgba(224, 131, 131, 0.3);
-    background-color: rgba(224, 131, 131, 0.1);
-    transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+    white-space: nowrap;
+    user-select: none;
+    cursor: pointer;
+    background-color: #10b981;
+    color: #03130d;
+    border: 1px solid rgba(52, 211, 153, 0.5);
+    transition: background-color 130ms ease, border-color 130ms ease, transform 90ms ease;
+  }
+  .btn-primary:hover:not(:disabled) {
+    background-color: #34d399;
+  }
+  .btn-primary:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+  .btn-primary:disabled {
+    color: #64748b;
+    background-color: #141a24;
+    border-color: #1e2736;
+    cursor: not-allowed;
+  }
+
+  .btn-mint {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    height: 2.25rem;
+    padding-left: 1rem;
+    padding-right: 1rem;
+    border-radius: 0.5rem;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    user-select: none;
+    cursor: pointer;
+    background-color: #23a55a;
+    color: #ffffff;
+    border: 1px solid rgba(35, 165, 90, 0.45);
+    transition: background-color 130ms ease, transform 90ms ease;
+  }
+  .btn-mint:hover:not(:disabled) {
+    background-color: #1d8f4d;
+  }
+  .btn-mint:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+  .btn-mint:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    height: 2.25rem;
+    padding-left: 0.9rem;
+    padding-right: 0.9rem;
+    border-radius: 0.5rem;
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    user-select: none;
+    cursor: pointer;
+    background-color: #171b24;
+    color: #edf0f5;
+    border: 1px solid #272f40;
+    transition: background-color 130ms ease, border-color 130ms ease, transform 90ms ease;
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background-color: #1e2430;
+    border-color: #364159;
+  }
+  .btn-secondary:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+  .btn-secondary:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .btn-ghost {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    height: 2.125rem;
+    padding-left: 0.75rem;
+    padding-right: 0.75rem;
+    border-radius: 0.5rem;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    color: #9aa3b2;
+    background-color: transparent;
+    border: 1px solid transparent;
+    transition: color 130ms ease, background-color 130ms ease, transform 90ms ease;
+  }
+  .btn-ghost:hover:not(:disabled) {
+    color: #ffffff;
+    background-color: #1a1f2b;
+  }
+  .btn-ghost:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+
+  .btn-danger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    height: 2.25rem;
+    padding-left: 0.9rem;
+    padding-right: 0.9rem;
+    border-radius: 0.5rem;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    color: #ffb3b5;
+    border: 1px solid rgba(242, 63, 67, 0.35);
+    background-color: rgba(242, 63, 67, 0.14);
+    transition: color 130ms ease, background-color 130ms ease, border-color 130ms ease, transform 90ms ease;
   }
   .btn-danger:hover:not(:disabled) {
-    background-color: rgba(224, 131, 131, 0.18);
-    border-color: rgba(224, 131, 131, 0.45);
+    color: #ffffff;
+    background-color: rgba(242, 63, 67, 0.25);
+    border-color: rgba(242, 63, 67, 0.55);
+  }
+  .btn-danger:active:not(:disabled) {
+    transform: scale(0.985);
+  }
+  .btn-danger:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
   }
 
   .input {
     width: 100%;
     height: 2.375rem;
-    background-color: #161e1a;
-    border: 1px solid #2d3b33;
-    border-radius: 0.625rem;
+    background-color: #080b10;
+    border: 1px solid #1e2839;
+    border-radius: 0.5rem;
     padding-left: 0.875rem;
     padding-right: 0.875rem;
     font-size: 13px;
-    color: #f2f5f1;
-    transition: border-color 150ms ease, background-color 150ms ease;
+    color: #eef2f7;
+    transition: border-color 140ms ease, background-color 140ms ease;
   }
   .input::placeholder {
-    color: #9aa8a0;
+    color: #536178;
   }
-  .input:hover {
-    border-color: #3b4c42;
+  .input:hover:not(:disabled) {
+    border-color: #2d3c54;
   }
   .input:focus {
     outline: none;
-    border-color: #8e96e8;
-    background-color: #1a231f;
+    border-color: #10b981;
+    background-color: #0c1118;
   }
   .input:disabled {
-    opacity: 0.5;
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  textarea.input {
+    height: auto;
+    min-height: 5.5rem;
+    padding-top: 0.625rem;
+    padding-bottom: 0.625rem;
+  }
+
+  .select {
+    width: 100%;
+    height: 2.375rem;
+    background-color: #0d1017;
+    border: 1px solid #242b3a;
+    border-radius: 0.5rem;
+    padding-left: 0.75rem;
+    padding-right: 2rem;
+    font-size: 13px;
+    color: #f2f4f8;
+    transition: border-color 140ms ease, background-color 140ms ease;
+    cursor: pointer;
+  }
+  .select:hover:not(:disabled) {
+    border-color: #323c52;
+  }
+  .select:focus {
+    outline: none;
+    border-color: var(--brand);
+  }
+
+  .textarea {
+    width: 100%;
+    background-color: #0d1017;
+    border: 1px solid #242b3a;
+    border-radius: 0.5rem;
+    padding: 0.625rem 0.875rem;
+    font-size: 13px;
+    color: #f2f4f8;
+    transition: border-color 140ms ease, background-color 140ms ease;
+    resize: vertical;
+  }
+  .textarea::placeholder {
+    color: #636d80;
+  }
+  .textarea:focus {
+    outline: none;
+    border-color: var(--brand);
+    background-color: #10141d;
   }
 
   .field-label {
     display: block;
-    font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif;
-    font-size: 13px;
-    font-weight: 500;
-    color: #f2f5f1;
-    margin-bottom: 0.375rem;
-  }
-
-  .field-hint {
-    margin-top: 0.375rem;
     font-size: 12px;
-    color: #9aa8a0;
+    font-weight: 600;
+    color: #cbd2df;
+    margin-bottom: 0.375rem;
   }
 
   .link {
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
-    font-family: 'Be Vietnam Pro', -apple-system, BlinkMacSystemFont, sans-serif;
     font-size: 13px;
-    font-weight: 600;
-    color: #8e96e8;
-    transition: color 150ms ease;
+    font-weight: 500;
+    color: #8f9bff;
+    cursor: pointer;
+    transition: color 130ms ease;
   }
   .link:hover {
-    color: #9da4eb;
-  }
-
-  .inline-code {
-    font-family: 'IBM Plex Mono', ui-monospace, monospace;
-    font-size: 0.85em;
-    color: #f2f5f1;
-    background-color: #161e1a;
-    border: 1px solid #2d3b33;
-    padding: 0.125rem 0.4rem;
-    border-radius: 0.375rem;
-  }
-}
-
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #2d3b33;
-  border-radius: 9999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #3b4c42;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    transition-duration: 0.01ms !important;
-    animation-duration: 0.01ms !important;
+    color: #ffffff;
   }
 }

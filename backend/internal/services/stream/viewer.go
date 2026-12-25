@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"context"
 	"encoding/json"
 	"math"
 	"strings"
@@ -28,6 +29,9 @@ type ViewerService struct {
 	mu                 sync.RWMutex
 	cfg                *config.StreamConfig
 	client             *gateway.Client
+	voiceConn          *gateway.MediaConnection
+	streamConn         *gateway.MediaConnection
+	telemetryCancel    context.CancelFunc
 	isOnline           bool
 	isWatching         bool
 	sessionStartTime   *time.Time
@@ -176,12 +180,27 @@ func (v *ViewerService) WatchStream(guildID, channelID, streamerUserID string) b
 		return true
 	}
 
-	utils.StreamLogs.Info("[Viewer Farm] Viewer joining voice channel: (%s)...", channelID)
-	chID := channelID
-	if err := gw.UpdateVoiceState(guildID, &chID, true, true, false); err != nil {
-		utils.StreamLogs.Error("[Viewer Farm] Error while joining voice channel: %v", err)
-		v.cleanupConnections()
-		return false
+	utils.StreamLogs.Info("[Viewer Farm] Viewer joining voice channel & connecting Voice RTC: (%s)...", channelID)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	vc, sessID, vcErr := gw.JoinVoiceAndConnectMedia(ctx, guildID, channelID, true, true)
+	if vcErr != nil {
+		utils.StreamLogs.Warn("[Viewer Farm] Voice RTC fallback to signaling-only: %v", vcErr)
+		chID := channelID
+		if err := gw.UpdateVoiceState(guildID, &chID, true, true, false); err != nil {
+			utils.StreamLogs.Error("[Viewer Farm] Error while joining voice channel: %v", err)
+			v.cleanupConnections()
+			return false
+		}
+	} else {
+		v.mu.Lock()
+		if v.voiceConn != nil {
+			v.voiceConn.Close()
+		}
+		v.voiceConn = vc
+		v.mu.Unlock()
+		utils.StreamLogs.Info("[Viewer Farm] Viewer Voice RTC + UDP KeepAlive connected (session: %s)", sessID)
 	}
 
 	isStreaming := v.waitForStreamerStreaming(gw, guildID, streamerUserID, 15*time.Second)
@@ -189,20 +208,51 @@ func (v *ViewerService) WatchStream(guildID, channelID, streamerUserID string) b
 		utils.StreamLogs.Warn("[Viewer Farm] Streamer %s not reporting active stream within 15s. Watching might be delayed.", streamerUserID)
 	}
 
-	utils.StreamLogs.Info("[Viewer Farm] Sending STREAM_WATCH for streamer %s...", streamerUserID)
-	key := gateway.GenerateStreamKey("guild", guildID, channelID, streamerUserID)
-	if err := gw.WatchStream(key); err != nil {
-		utils.StreamLogs.Error("[Viewer Farm] Error while joining stream watch: %v", err)
-		v.cleanupConnections()
-		return false
+	utils.StreamLogs.Info("[Viewer Farm] Sending STREAM_WATCH (Op 20) & connecting Stream RTC for streamer %s...", streamerUserID)
+	sc, key, scErr := gw.WatchStreamAndConnectMedia(ctx, guildID, channelID, streamerUserID)
+	if scErr != nil {
+		utils.StreamLogs.Warn("[Viewer Farm] Stream RTC fallback to STREAM_WATCH signaling: %v", scErr)
+		key = gateway.GenerateStreamKey("guild", guildID, channelID, streamerUserID)
+		if err := gw.WatchStream(key); err != nil {
+			utils.StreamLogs.Error("[Viewer Farm] Error while joining stream watch: %v", err)
+			v.cleanupConnections()
+			return false
+		}
+	} else {
+		utils.StreamLogs.Success("[Viewer Farm] Viewer Stream RTC + UDP subscription active!")
 	}
 
 	now := time.Now()
 	v.mu.Lock()
+	if v.streamConn != nil {
+		v.streamConn.Close()
+	}
+	v.streamConn = sc
 	v.currentStreamKey = key
 	v.isWatching = true
 	v.sessionStartTime = &now
+	if v.telemetryCancel != nil {
+		v.telemetryCancel()
+	}
+	tCtx, tCancel := context.WithCancel(context.Background())
+	v.telemetryCancel = tCancel
 	v.mu.Unlock()
+
+	if rc := gw.REST(); rc != nil {
+		go func() {
+			SendStreamScienceEvent(tCtx, rc, "media_session_joined", guildID, channelID, sessID, key)
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-tCtx.Done():
+					return
+				case <-ticker.C:
+					SendStreamScienceEvent(tCtx, rc, "video_stream_heartbeat", guildID, channelID, sessID, key)
+				}
+			}
+		}()
+	}
 
 	utils.StreamLogs.Info("[Viewer Farm] SUCCESS: Viewer is now watching the stream. Discord stream hours are now accumulating!")
 	return true
@@ -243,6 +293,18 @@ func (v *ViewerService) cleanupConnections() {
 	key := v.currentStreamKey
 	guildID := v.targetGuildID
 	v.currentStreamKey = ""
+	if v.telemetryCancel != nil {
+		v.telemetryCancel()
+		v.telemetryCancel = nil
+	}
+	if v.streamConn != nil {
+		v.streamConn.Close()
+		v.streamConn = nil
+	}
+	if v.voiceConn != nil {
+		v.voiceConn.Close()
+		v.voiceConn = nil
+	}
 	v.mu.Unlock()
 
 	if guildID == "" && v.cfg != nil {

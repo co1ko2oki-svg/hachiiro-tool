@@ -66,7 +66,7 @@ process.on('SIGTERM', terminateAllServices);
 
 const printBanner = () => {
   console.log('\x1b[36m===============================================================\x1b[0m');
-  console.log('\x1b[36m     ARYCHI WEB SUITE v2.0 - UNIFIED PROCESS LAUNCHER          \x1b[0m');
+  console.log('\x1b[36m        HACHIIRO TOOL - UNIFIED PROCESS LAUNCHER               \x1b[0m');
   console.log('\x1b[36m===============================================================\x1b[0m');
   console.log(' \x1b[35m● [Quest Engine]\x1b[0m   http://localhost:3001 (WS/REST & Heartbeat)');
   console.log(' \x1b[33m● [StreamBot]\x1b[0m      http://localhost:3000 (Voice Stream & Farm)');

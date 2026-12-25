@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"arychi-web/backend/internal/config"
+	"arychi-web/backend/internal/security"
 	_ "github.com/go-sql-driver/mysql"
 )
 
@@ -309,8 +310,13 @@ func (m *SubscriptionManager) loadLocalBackup() {
 		}
 	}
 
+	plain := data
+	if opened, openErr := security.OpenJSON(m.dataDir, data); openErr == nil {
+		plain = opened
+	}
+
 	var parsed SubscriptionDatabaseSchema
-	if err := json.Unmarshal(data, &parsed); err == nil {
+	if err := json.Unmarshal(plain, &parsed); err == nil {
 		if parsed.Accounts == nil {
 			parsed.Accounts = []AccountRecord{}
 		}
@@ -318,6 +324,9 @@ func (m *SubscriptionManager) loadLocalBackup() {
 			m.enrichAccountRole(&parsed.Accounts[i])
 		}
 		m.db = parsed
+		if len(strings.TrimSpace(string(data))) > 0 && strings.TrimSpace(string(data))[0] == '{' {
+			m.saveLocalBackupLocked()
+		}
 	}
 }
 
@@ -325,6 +334,11 @@ func (m *SubscriptionManager) saveLocalBackupLocked() {
 	_ = os.MkdirAll(m.dataDir, 0755)
 	raw, err := json.MarshalIndent(m.db, "", "  ")
 	if err != nil {
+		return
+	}
+	if sealed, sealErr := security.SealJSON(m.dataDir, raw); sealErr == nil {
+		_ = os.WriteFile(m.bakFile, sealed, 0600)
+		_ = os.WriteFile(m.dbFile, sealed, 0600)
 		return
 	}
 	_ = os.WriteFile(m.bakFile, raw, 0644)

@@ -14,11 +14,12 @@ import (
 	"arychi-web/backend/internal/discord/reconnect"
 	"arychi-web/backend/internal/discord/rest"
 	"arychi-web/backend/internal/discord/sessions"
+	"arychi-web/backend/internal/security"
 	"arychi-web/backend/internal/utils"
 	"github.com/gorilla/websocket"
 )
 
-const DefaultGatewayURL = "wss://gateway.discord.gg/?v=10&encoding=json"
+var DefaultGatewayURL = security.DiscordGatewayURL()
 
 type ConnectionState string
 
@@ -43,8 +44,13 @@ type GatewayMetrics struct {
 	HeartbeatsACKed        int64           `json:"heartbeatsAcked"`
 	HeartbeatACKs          int64           `json:"heartbeatAcks"`
 	LastRTTMs              int64           `json:"lastRttMs"`
+	LastDialMs             int64           `json:"lastDialMs"`
+	LastCloseCode          int             `json:"lastCloseCode"`
+	LastDisconnectReason   string          `json:"lastDisconnectReason,omitempty"`
 	EventsDispatched       int64           `json:"eventsDispatched"`
 	DuplicateEventsDropped int64           `json:"duplicateEventsDropped"`
+	EventsDropped          int64           `json:"eventsDropped"`
+	EventQueueDepth        int             `json:"eventQueueDepth"`
 	CurrentState           ConnectionState `json:"currentState"`
 }
 
@@ -70,25 +76,37 @@ type Client struct {
 	backoff     *reconnect.Backoff
 	restClient  *rest.Client
 	customProps map[string]interface{}
+	customUA    string
+	customCookie string
+	customOrigin string
+	customLocale string
 
 	ctx        context.Context
 	cancel     context.CancelFunc
 	connCancel context.CancelFunc
 	wg         sync.WaitGroup
+	runStarted atomic.Bool
 
 	lastHeartbeatSent atomic.Int64
 	lastHeartbeatACK  atomic.Int64
 	awaitingACK       atomic.Bool
 	pingMs            atomic.Int64
+	lastDialMs        atomic.Int64
+	lastCloseCode     atomic.Int64
+	readTimeoutMs     atomic.Int64
 
 	totalConnects          atomic.Int64
 	totalReconnects        atomic.Int64
 	totalIdentifies        atomic.Int64
+	identifiesSent         atomic.Int64
 	totalResumes           atomic.Int64
 	heartbeatsSent         atomic.Int64
 	heartbeatsACKed        atomic.Int64
 	eventsDispatched       atomic.Int64
 	duplicateEventsDropped atomic.Int64
+	eventsDropped          atomic.Int64
+	lastDisconnectReason   string
+	dispatchCh             chan events.GatewayPayload
 
 	onDispatch           []DispatchHandler
 	onReady              []ReadyHandler
@@ -98,9 +116,16 @@ type Client struct {
 	onStreamCreate       []StreamCreateHandler
 	onStreamServerUpdate []StreamServerUpdateHandler
 
-	readyOnceCh chan struct{}
+	readyOnceCh   chan struct{}
 	readySignaled atomic.Bool
 	logger        *utils.LogHub
+
+	rtcMu          sync.Mutex
+	voiceSessionID string
+	voiceServers   map[string]events.VoiceServerUpdateEvent
+	streamCreates  map[string]events.StreamCreateEvent
+	streamServers  map[string]events.StreamServerUpdateEvent
+	rtcNotifyCh    chan struct{}
 }
 
 type Options struct {
@@ -134,23 +159,60 @@ func NewClient(opts Options) *Client {
 		logger = utils.StreamLogs
 	}
 
+	customProps := rest.CreateDesktopProperties()
+	customUA := rest.DesktopUserAgent
+	customOrigin := "https://discord.com"
+	customCookie := ""
+	customLocale := "en-US,en;q=0.9"
+
+	if reg := rest.GetRegisteredTokenHeaders(cleanToken); len(reg) > 0 {
+		if sp := reg["x-super-properties"]; sp != "" {
+			if decoded := rest.DecodeSuperProperties(sp); decoded != nil {
+				customProps = decoded
+			}
+		}
+		if ua := strings.TrimSpace(reg["user-agent"]); ua != "" {
+			customUA = ua
+		}
+		if ck := strings.TrimSpace(reg["cookie"]); ck != "" {
+			customCookie = ck
+		}
+		if org := strings.TrimSpace(reg["origin"]); org != "" {
+			customOrigin = org
+		}
+		if loc := strings.TrimSpace(reg["x-discord-locale"]); loc != "" {
+			customLocale = loc + ",en;q=0.9"
+		}
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{
-		token:       cleanToken,
-		gatewayURL:  gwURL,
-		state:       StateDisconnected,
-		session:     sessions.NewSessionState(),
-		limiter:     sessions.NewIdentifyLimiter(),
-		dedup:       sessions.NewEventDeduplicator(512),
-		backoff:     reconnect.NewBackoff(minBackoff, maxBackoff, opts.MaxReconnectTries),
-		restClient:  rest.NewClient(opts.Token),
-		customProps: rest.CreateDesktopProperties(),
-		logger:      logger,
-		ctx:         ctx,
-		cancel:      cancel,
-		readyOnceCh: make(chan struct{}),
+		token:         cleanToken,
+		gatewayURL:    gwURL,
+		state:         StateDisconnected,
+		session:       sessions.NewSessionState(),
+		limiter:       sessions.NewIdentifyLimiter(),
+		dedup:         sessions.NewEventDeduplicator(512),
+		backoff:       reconnect.NewBackoff(minBackoff, maxBackoff, opts.MaxReconnectTries),
+		restClient:    rest.NewClient(opts.Token),
+		customProps:   customProps,
+		customUA:      customUA,
+		customCookie:  customCookie,
+		customOrigin:  customOrigin,
+		customLocale:  customLocale,
+		logger:        logger,
+		ctx:           ctx,
+		cancel:        cancel,
+		readyOnceCh:   make(chan struct{}),
+		voiceServers:  make(map[string]events.VoiceServerUpdateEvent),
+		streamCreates: make(map[string]events.StreamCreateEvent),
+		streamServers: make(map[string]events.StreamServerUpdateEvent),
+		rtcNotifyCh:   make(chan struct{}, 16),
+		dispatchCh:    make(chan events.GatewayPayload, 256),
 	}
 	c.pingMs.Store(-1)
+	c.lastDialMs.Store(-1)
+	c.readTimeoutMs.Store(75000)
 	return c
 }
 
@@ -189,18 +251,27 @@ func (c *Client) setState(st ConnectionState) {
 }
 
 func (c *Client) Metrics() GatewayMetrics {
+	c.mu.RLock()
+	reason := c.lastDisconnectReason
+	c.mu.RUnlock()
+
 	return GatewayMetrics{
 		TotalConnects:          c.totalConnects.Load(),
 		TotalReconnects:        c.totalReconnects.Load(),
 		TotalIdentifies:        c.totalIdentifies.Load(),
-		IdentifiesSent:         c.totalIdentifies.Load(),
+		IdentifiesSent:         c.identifiesSent.Load(),
 		TotalResumes:           c.totalResumes.Load(),
 		HeartbeatsSent:         c.heartbeatsSent.Load(),
 		HeartbeatsACKed:        c.heartbeatsACKed.Load(),
 		HeartbeatACKs:          c.heartbeatsACKed.Load(),
 		LastRTTMs:              c.pingMs.Load(),
+		LastDialMs:             c.lastDialMs.Load(),
+		LastCloseCode:          int(c.lastCloseCode.Load()),
+		LastDisconnectReason:   reason,
 		EventsDispatched:       c.eventsDispatched.Load(),
 		DuplicateEventsDropped: c.duplicateEventsDropped.Load(),
+		EventsDropped:          c.eventsDropped.Load(),
+		EventQueueDepth:        len(c.dispatchCh),
 		CurrentState:           c.State(),
 	}
 }
@@ -256,8 +327,10 @@ func (c *Client) Connect(ctx ...context.Context) error {
 		return fmt.Errorf("discord token is empty")
 	}
 
-	c.wg.Add(1)
-	go c.runLoop()
+	if c.runStarted.CompareAndSwap(false, true) {
+		c.wg.Add(1)
+		go c.runLoop()
+	}
 
 	var doneCtx <-chan struct{}
 	if len(ctx) > 0 && ctx[0] != nil {
@@ -281,8 +354,10 @@ func (c *Client) StartAsync() {
 	if c.token == "" {
 		return
 	}
-	c.wg.Add(1)
-	go c.runLoop()
+	if c.runStarted.CompareAndSwap(false, true) {
+		c.wg.Add(1)
+		go c.runLoop()
+	}
 }
 
 func (c *Client) Close() error {
@@ -309,8 +384,39 @@ func (c *Client) Close() error {
 	return nil
 }
 
+func (c *Client) ForceReconnect() {
+	c.mu.RLock()
+	conn := c.conn
+	c.mu.RUnlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+}
+
+func (c *Client) setDisconnectReason(code int, reason string) {
+	c.lastCloseCode.Store(int64(code))
+	c.mu.Lock()
+	c.lastDisconnectReason = reason
+	c.mu.Unlock()
+}
+
+func (c *Client) dispatchWorker() {
+	defer c.wg.Done()
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case payload := <-c.dispatchCh:
+			c.processDispatch(payload)
+		}
+	}
+}
+
 func (c *Client) runLoop() {
 	defer c.wg.Done()
+
+	c.wg.Add(1)
+	go c.dispatchWorker()
 
 	for {
 		if c.ctx.Err() != nil {
@@ -318,7 +424,11 @@ func (c *Client) runLoop() {
 		}
 
 		shouldReconnect, clearSession := c.connectAndServeOnce()
-		if c.ctx.Err() != nil || !shouldReconnect {
+		if !shouldReconnect {
+			c.setState(StateDisconnected)
+			return
+		}
+		if c.ctx.Err() != nil {
 			return
 		}
 
@@ -327,18 +437,23 @@ func (c *Client) runLoop() {
 		}
 
 		c.setState(StateReconnecting)
-		c.totalReconnects.Add(1)
 
 		delay, ok := c.backoff.NextDelay()
 		if !ok {
-			utils.AddStreamLog("error", "[Gateway] Maximum reconnect attempts reached. Stopping gateway loop.")
+			c.logger.Error("[Gateway] Maximum reconnect attempts reached for %s. Stopping gateway loop.", utils.MaskToken(c.token))
+			c.setState(StateDisconnected)
 			return
 		}
+		c.totalReconnects.Add(1)
 
+		timer := time.NewTimer(delay)
 		select {
 		case <-c.ctx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
 			return
-		case <-time.After(delay):
+		case <-timer.C:
 		}
 	}
 }
@@ -365,13 +480,36 @@ func (c *Client) connectAndServeOnce() (shouldReconnect bool, clearSession bool)
 		Proxy:            http.ProxyFromEnvironment,
 	}
 	headers := http.Header{}
-	headers.Set("User-Agent", rest.DesktopUserAgent)
+	ua := c.customUA
+	if ua == "" {
+		ua = rest.DesktopUserAgent
+	}
+	headers.Set("User-Agent", ua)
+	if c.customOrigin != "" {
+		headers.Set("Origin", c.customOrigin)
+	} else {
+		headers.Set("Origin", "https://discord.com")
+	}
+	if c.customLocale != "" {
+		headers.Set("Accept-Language", c.customLocale)
+	}
+	if c.customCookie != "" {
+		headers.Set("Cookie", c.customCookie)
+	}
 
+	dialStart := time.Now()
 	conn, _, err := dialer.DialContext(c.ctx, targetURL, headers)
 	if err != nil {
+		c.setDisconnectReason(0, err.Error())
+		c.logger.Warn("[Gateway] connect failed (%s): %v", utils.MaskToken(c.token), err)
 		return true, false
 	}
+	c.lastDialMs.Store(time.Since(dialStart).Milliseconds())
 	conn.SetReadLimit(16 * 1024 * 1024)
+	conn.SetPongHandler(func(string) error {
+		rt := time.Duration(c.readTimeoutMs.Load()) * time.Millisecond
+		return conn.SetReadDeadline(time.Now().Add(rt))
+	})
 
 	connCtx, connCancel := context.WithCancel(c.ctx)
 	c.mu.Lock()
@@ -393,6 +531,8 @@ func (c *Client) connectAndServeOnce() (shouldReconnect bool, clearSession bool)
 	}()
 
 	for {
+		rt := time.Duration(c.readTimeoutMs.Load()) * time.Millisecond
+		_ = conn.SetReadDeadline(time.Now().Add(rt))
 		_, msgBytes, err := conn.ReadMessage()
 		if err != nil {
 			if c.ctx.Err() != nil {
@@ -400,13 +540,15 @@ func (c *Client) connectAndServeOnce() (shouldReconnect bool, clearSession bool)
 			}
 			if closeErr, ok := err.(*websocket.CloseError); ok {
 				action := reconnect.ClassifyGatewayCloseCode(closeErr.Code)
+				c.setDisconnectReason(closeErr.Code, action.Reason)
 				if !action.CanReconnect {
-					utils.AddStreamLog("error", fmt.Sprintf("[Gateway] Non-recoverable close code %d (%s). Halting.", closeErr.Code, action.Reason))
+					c.logger.Error("[Gateway] Non-recoverable close code %d (%s). Halting.", closeErr.Code, action.Reason)
 					c.cancel()
 					return false, true
 				}
 				return true, action.ShouldClearSession
 			}
+			c.setDisconnectReason(0, err.Error())
 			return true, false
 		}
 
@@ -423,6 +565,11 @@ func (c *Client) connectAndServeOnce() (shouldReconnect bool, clearSession bool)
 		case events.OpHello:
 			var hello events.HelloData
 			if err := json.Unmarshal(payload.D, &hello); err == nil && hello.HeartbeatInterval > 0 {
+				readWindowMs := int64(hello.HeartbeatInterval) + 25000
+				if readWindowMs < 45000 {
+					readWindowMs = 45000
+				}
+				c.readTimeoutMs.Store(readWindowMs)
 				go c.heartbeatLoop(connCtx, time.Duration(hello.HeartbeatInterval)*time.Millisecond)
 			}
 			if c.session.CanResume() {
@@ -514,10 +661,13 @@ func (c *Client) heartbeatLoop(ctx context.Context, interval time.Duration) {
 }
 
 func (c *Client) sendHeartbeat() error {
+	if err := c.SendOpcode(events.OpHeartbeat, c.session.SequencePtr()); err != nil {
+		return err
+	}
 	c.lastHeartbeatSent.Store(time.Now().UnixMilli())
 	c.awaitingACK.Store(true)
 	c.heartbeatsSent.Add(1)
-	return c.SendOpcode(events.OpHeartbeat, c.session.SequencePtr())
+	return nil
 }
 
 func (c *Client) sendIdentify(ctx context.Context) error {
@@ -531,9 +681,15 @@ func (c *Client) sendIdentify(ctx context.Context) error {
 	for k, v := range c.customProps {
 		props[k] = v
 	}
-	props["client_build_number"] = rest.GetClientBuildNumber()
-	props["is_fast_connect"] = false
-	props["gateway_connect_reasons"] = "AppSkeleton"
+	browserVal, _ := props["browser"].(string)
+	isDesktopElectron := browserVal == "" || strings.EqualFold(browserVal, "Discord Client")
+	if isDesktopElectron {
+		props["client_build_number"] = rest.GetClientBuildNumber()
+		props["is_fast_connect"] = false
+		props["gateway_connect_reasons"] = "AppSkeleton"
+	} else if _, ok := props["client_build_number"]; !ok {
+		props["client_build_number"] = rest.GetClientBuildNumber()
+	}
 
 	identifyData := map[string]interface{}{
 		"token":        c.token,
@@ -544,7 +700,11 @@ func (c *Client) sendIdentify(ctx context.Context) error {
 			"guild_versions": map[string]interface{}{},
 		},
 	}
-	return c.SendOpcode(events.OpIdentify, identifyData)
+	err := c.SendOpcode(events.OpIdentify, identifyData)
+	if err == nil {
+		c.identifiesSent.Add(1)
+	}
+	return err
 }
 
 func (c *Client) sendResume() error {
@@ -582,6 +742,33 @@ func (c *Client) SendOpcode(op events.GatewayOpcode, data interface{}) error {
 	return conn.WriteMessage(websocket.TextMessage, raw)
 }
 
+// SetPresence updates the user's Discord status and custom status activity live via Gateway Op 3.
+func (c *Client) SetPresence(status, customText, emojiName string) error {
+	if status == "" {
+		status = "online"
+	}
+	activities := make([]map[string]interface{}, 0, 1)
+	if customText != "" || emojiName != "" {
+		act := map[string]interface{}{
+			"name": "Custom Status",
+			"type": 4,
+			"state": customText,
+		}
+		if emojiName != "" {
+			act["emoji"] = map[string]interface{}{
+				"name": emojiName,
+			}
+		}
+		activities = append(activities, act)
+	}
+	return c.SendOpcode(events.OpPresenceUpdate, map[string]interface{}{
+		"since":      0,
+		"activities": activities,
+		"status":     status,
+		"afk":        false,
+	})
+}
+
 func (c *Client) handleDispatch(payload events.GatewayPayload) {
 	if payload.S != nil && payload.T != "" && payload.T != events.EventVoiceStateUpdate && payload.T != events.EventVoiceServerUpdate {
 		dedupKey := fmt.Sprintf("%s:%d", payload.T, *payload.S)
@@ -593,6 +780,7 @@ func (c *Client) handleDispatch(payload events.GatewayPayload) {
 
 	c.eventsDispatched.Add(1)
 
+	// Handle critical session & RTC state synchronously before queuing user callbacks.
 	switch payload.T {
 	case events.EventReady:
 		var ready events.ReadyData
@@ -609,13 +797,6 @@ func (c *Client) handleDispatch(payload events.GatewayPayload) {
 			if c.readySignaled.CompareAndSwap(false, true) {
 				close(c.readyOnceCh)
 			}
-
-			c.mu.RLock()
-			handlers := append([]ReadyHandler(nil), c.onReady...)
-			c.mu.RUnlock()
-			for _, fn := range handlers {
-				go fn(&ready)
-			}
 		}
 
 	case events.EventResumed:
@@ -631,6 +812,66 @@ func (c *Client) handleDispatch(payload events.GatewayPayload) {
 			}
 		}
 
+	case events.EventVoiceStateUpdate:
+		var vs events.VoiceStateEvent
+		if err := json.Unmarshal(payload.D, &vs); err == nil {
+			c.session.UpdateVoiceState(vs)
+			if vs.UserID == c.UserID() && vs.SessionID != "" {
+				c.rtcMu.Lock()
+				c.voiceSessionID = vs.SessionID
+				c.rtcMu.Unlock()
+				c.signalRTC()
+			}
+		}
+
+	case events.EventVoiceServerUpdate:
+		var vsu events.VoiceServerUpdateEvent
+		if err := json.Unmarshal(payload.D, &vsu); err == nil {
+			c.rtcMu.Lock()
+			c.voiceServers[vsu.GuildID] = vsu
+			c.rtcMu.Unlock()
+			c.signalRTC()
+		}
+
+	case events.EventStreamCreate:
+		var sc events.StreamCreateEvent
+		if err := json.Unmarshal(payload.D, &sc); err == nil {
+			c.rtcMu.Lock()
+			c.streamCreates[sc.StreamKey] = sc
+			c.rtcMu.Unlock()
+			c.signalRTC()
+		}
+
+	case events.EventStreamServerUpdate:
+		var ssu events.StreamServerUpdateEvent
+		if err := json.Unmarshal(payload.D, &ssu); err == nil {
+			c.rtcMu.Lock()
+			c.streamServers[ssu.StreamKey] = ssu
+			c.rtcMu.Unlock()
+			c.signalRTC()
+		}
+	}
+
+	select {
+	case c.dispatchCh <- payload:
+	default:
+		c.eventsDropped.Add(1)
+	}
+}
+
+func (c *Client) processDispatch(payload events.GatewayPayload) {
+	switch payload.T {
+	case events.EventReady:
+		var ready events.ReadyData
+		if err := json.Unmarshal(payload.D, &ready); err == nil {
+			c.mu.RLock()
+			handlers := append([]ReadyHandler(nil), c.onReady...)
+			c.mu.RUnlock()
+			for _, fn := range handlers {
+				fn(&ready)
+			}
+		}
+
 	case events.EventMessageCreate:
 		var msg events.MessageCreateEvent
 		if err := json.Unmarshal(payload.D, &msg); err == nil {
@@ -638,19 +879,19 @@ func (c *Client) handleDispatch(payload events.GatewayPayload) {
 			handlers := append([]MessageCreateHandler(nil), c.onMessageCreate...)
 			c.mu.RUnlock()
 			for _, fn := range handlers {
-				go fn(msg)
+				fn(msg)
 			}
 		}
 
 	case events.EventVoiceStateUpdate:
 		var vs events.VoiceStateEvent
 		if err := json.Unmarshal(payload.D, &vs); err == nil {
-			oldState := c.session.UpdateVoiceState(vs)
+			oldState := c.session.GetVoiceState(vs.GuildID, vs.UserID)
 			c.mu.RLock()
 			handlers := append([]VoiceStateUpdateHandler(nil), c.onVoiceStateUpdate...)
 			c.mu.RUnlock()
 			for _, fn := range handlers {
-				go fn(oldState, vs)
+				fn(oldState, vs)
 			}
 		}
 
@@ -661,7 +902,7 @@ func (c *Client) handleDispatch(payload events.GatewayPayload) {
 			handlers := append([]VoiceServerUpdateHandler(nil), c.onVoiceServerUpdate...)
 			c.mu.RUnlock()
 			for _, fn := range handlers {
-				go fn(vsu)
+				fn(vsu)
 			}
 		}
 
@@ -672,7 +913,7 @@ func (c *Client) handleDispatch(payload events.GatewayPayload) {
 			handlers := append([]StreamCreateHandler(nil), c.onStreamCreate...)
 			c.mu.RUnlock()
 			for _, fn := range handlers {
-				go fn(sc)
+				fn(sc)
 			}
 		}
 
@@ -683,7 +924,7 @@ func (c *Client) handleDispatch(payload events.GatewayPayload) {
 			handlers := append([]StreamServerUpdateHandler(nil), c.onStreamServerUpdate...)
 			c.mu.RUnlock()
 			for _, fn := range handlers {
-				go fn(ssu)
+				fn(ssu)
 			}
 		}
 	}
@@ -799,7 +1040,7 @@ func (c *Client) DeleteStream(streamKey string) error {
 }
 
 func (c *Client) UpdateStatusIdle(status ...string) error {
-	return c.UpdatePresence("Arychi Stream", 0)
+	return c.UpdatePresence("Hachiiro Tool", 0)
 }
 
 func (c *Client) UpdateStatusWatch(title string) error {
@@ -815,4 +1056,176 @@ func (c *Client) OnEvent(eventType string, handler func(eventType string, raw js
 			handler(t, raw)
 		}
 	})
+}
+
+func (c *Client) signalRTC() {
+	select {
+	case c.rtcNotifyCh <- struct{}{}:
+	default:
+	}
+}
+
+// VoiceSessionID returns the latest voice session_id observed for this client.
+func (c *Client) VoiceSessionID() string {
+	c.rtcMu.Lock()
+	defer c.rtcMu.Unlock()
+	return c.voiceSessionID
+}
+
+// JoinVoiceAndConnectMedia sends VOICE_STATE_UPDATE and establishes the Voice RTC MediaConnection + UDP keepalive.
+func (c *Client) JoinVoiceAndConnectMedia(ctx context.Context, guildID, channelID string, selfMute, selfDeaf bool) (*MediaConnection, string, error) {
+	if guildID == "" || channelID == "" {
+		return nil, "", fmt.Errorf("guildID and channelID are required")
+	}
+
+	c.rtcMu.Lock()
+	delete(c.voiceServers, guildID)
+	c.rtcMu.Unlock()
+
+	chID := channelID
+	if err := c.UpdateVoiceState(guildID, &chID, selfMute, selfDeaf, false); err != nil {
+		return nil, "", err
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	var vsID string
+	var vsu events.VoiceServerUpdateEvent
+	for {
+		c.rtcMu.Lock()
+		vsID = c.voiceSessionID
+		srv, hasSrv := c.voiceServers[guildID]
+		c.rtcMu.Unlock()
+		if vsID != "" && hasSrv && srv.Endpoint != "" && srv.Token != "" {
+			vsu = srv
+			break
+		}
+		select {
+		case <-waitCtx.Done():
+			return nil, vsID, fmt.Errorf("timeout waiting for VOICE_SERVER_UPDATE")
+		case <-c.rtcNotifyCh:
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+
+	mc := NewMediaConnection(guildID, c.UserID(), channelID)
+	mc.SetSession(vsID)
+	mc.SetTokens(vsu.Endpoint, vsu.Token)
+	if err := mc.WaitReady(waitCtx); err != nil {
+		mc.Close()
+		return nil, vsID, err
+	}
+	return mc, vsID, nil
+}
+
+// StartStreamAndConnectMedia sends STREAM_CREATE and establishes the Stream RTC MediaConnection + video signaling.
+func (c *Client) StartStreamAndConnectMedia(ctx context.Context, streamType, guildID, channelID string, width, height, fps int) (*MediaConnection, string, error) {
+	uid := c.UserID()
+	if uid == "" {
+		return nil, "", fmt.Errorf("gateway user not ready")
+	}
+	key := GenerateStreamKey(streamType, guildID, channelID, uid)
+
+	c.rtcMu.Lock()
+	delete(c.streamCreates, key)
+	delete(c.streamServers, key)
+	c.rtcMu.Unlock()
+
+	if err := c.CreateStream(streamType, guildID, channelID, nil); err != nil {
+		return nil, key, err
+	}
+	_ = c.SetStreamPaused(key, false)
+
+	waitCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	var vsID string
+	var sc events.StreamCreateEvent
+	var ssu events.StreamServerUpdateEvent
+	for {
+		c.rtcMu.Lock()
+		vsID = c.voiceSessionID
+		cEvt, hasC := c.streamCreates[key]
+		sEvt, hasS := c.streamServers[key]
+		c.rtcMu.Unlock()
+		if vsID != "" && hasC && hasS && cEvt.RTCServerID != "" && sEvt.Endpoint != "" && sEvt.Token != "" {
+			sc = cEvt
+			ssu = sEvt
+			break
+		}
+		select {
+		case <-waitCtx.Done():
+			return nil, key, fmt.Errorf("timeout waiting for STREAM_SERVER_UPDATE")
+		case <-c.rtcNotifyCh:
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+
+	mc := NewMediaConnection(sc.RTCServerID, uid, channelID)
+	mc.IsStream = true
+	mc.StreamKey = key
+	mc.SetSession(vsID)
+	mc.SetTokens(ssu.Endpoint, ssu.Token)
+	if err := mc.WaitReady(waitCtx); err != nil {
+		mc.Close()
+		return nil, key, err
+	}
+	_ = mc.SetVideoAttributes(true, width, height, fps)
+	_ = mc.SetSpeaking(1)
+	return mc, key, nil
+}
+
+// WatchStreamAndConnectMedia sends STREAM_WATCH (Op 20) and connects the viewer's Stream RTC MediaConnection.
+func (c *Client) WatchStreamAndConnectMedia(ctx context.Context, guildID, channelID, streamerUserID string) (*MediaConnection, string, error) {
+	uid := c.UserID()
+	if uid == "" {
+		return nil, "", fmt.Errorf("viewer gateway user not ready")
+	}
+	key := GenerateStreamKey("guild", guildID, channelID, streamerUserID)
+
+	c.rtcMu.Lock()
+	delete(c.streamCreates, key)
+	delete(c.streamServers, key)
+	c.rtcMu.Unlock()
+
+	if err := c.WatchStream(key); err != nil {
+		return nil, key, err
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+
+	var vsID string
+	var sc events.StreamCreateEvent
+	var ssu events.StreamServerUpdateEvent
+	for {
+		c.rtcMu.Lock()
+		vsID = c.voiceSessionID
+		cEvt, hasC := c.streamCreates[key]
+		sEvt, hasS := c.streamServers[key]
+		c.rtcMu.Unlock()
+		if vsID != "" && hasC && hasS && cEvt.RTCServerID != "" && sEvt.Endpoint != "" && sEvt.Token != "" {
+			sc = cEvt
+			ssu = sEvt
+			break
+		}
+		select {
+		case <-waitCtx.Done():
+			return nil, key, fmt.Errorf("timeout waiting for viewer STREAM_SERVER_UPDATE")
+		case <-c.rtcNotifyCh:
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+
+	mc := NewMediaConnection(sc.RTCServerID, uid, channelID)
+	mc.IsStream = true
+	mc.StreamKey = key
+	mc.SetSession(vsID)
+	mc.SetTokens(ssu.Endpoint, ssu.Token)
+	if err := mc.WaitReady(waitCtx); err != nil {
+		mc.Close()
+		return nil, key, err
+	}
+	return mc, key, nil
 }

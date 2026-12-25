@@ -1,3 +1,3 @@
 @echo off
 cd /d "%~dp0"
-call "scripts\build.bat"
+powershell -NoProfile -ExecutionPolicy Bypass -File "scripts\build-release.ps1" %*

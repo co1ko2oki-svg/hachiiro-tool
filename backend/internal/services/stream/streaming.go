@@ -56,10 +56,12 @@ type StreamingService struct {
 	isVoiceActionInProgress bool
 	voiceLockMu             sync.Mutex
 
-	voiceConn       *gateway.MediaConnection
-	streamConn      *gateway.MediaConnection
-	activeStreamKey string
-	voiceJoinedCh   chan struct{}
+	voiceConn        *gateway.MediaConnection
+	streamConn       *gateway.MediaConnection
+	activeStreamKey  string
+	mediaSessionID   string
+	telemetryCancel  context.CancelFunc
+	voiceJoinedCh    chan struct{}
 }
 
 func NewStreamingService(
@@ -423,22 +425,82 @@ func (s *StreamingService) ensureVoiceConnection(guildID, channelID, title strin
 	s.mu.RLock()
 	joined := s.streamStatus.Joined
 	gw := s.client
+	rc := s.restClient
+	existingVoice := s.voiceConn
+	existingStream := s.streamConn
 	s.mu.RUnlock()
 
-	if gw != nil && !joined {
-		chID := channelID
-		if err := gw.UpdateVoiceState(guildID, &chID, false, true, false); err != nil {
-			return err
-		}
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 
-	if gw != nil && guildID != "" && channelID != "" && gw.UserID() != "" {
-		_ = gw.CreateStream("guild", guildID, channelID, nil)
-		key := gateway.GenerateStreamKey("guild", guildID, channelID, gw.UserID())
-		_ = gw.SetStreamPaused(key, false)
-		s.mu.Lock()
-		s.activeStreamKey = key
-		s.mu.Unlock()
+	var mediaSessionID string
+	if gw != nil {
+		if !joined || existingVoice == nil {
+			vc, sessID, err := gw.JoinVoiceAndConnectMedia(ctx, guildID, channelID, false, true)
+			if err != nil {
+				utils.StreamLogs.Warn("[Gateway Voice] Fallback to signaling-only voice join: %v", err)
+				chID := channelID
+				if upErr := gw.UpdateVoiceState(guildID, &chID, false, true, false); upErr != nil {
+					return upErr
+				}
+			} else {
+				s.mu.Lock()
+				if s.voiceConn != nil {
+					s.voiceConn.Close()
+				}
+				s.voiceConn = vc
+				s.mediaSessionID = sessID
+				s.mu.Unlock()
+				mediaSessionID = sessID
+				utils.StreamLogs.Info("[Gateway Voice] Voice RTC + UDP KeepAlive connected (session: %s)", sessID)
+			}
+		} else {
+			s.mu.RLock()
+			mediaSessionID = s.mediaSessionID
+			s.mu.RUnlock()
+		}
+
+		if guildID != "" && channelID != "" && gw.UserID() != "" {
+			s.cfg.RLock()
+			w, h, fps := s.cfg.Width, s.cfg.Height, int(s.cfg.FPS)
+			s.cfg.RUnlock()
+			if w <= 0 {
+				w = 1280
+			}
+			if h <= 0 {
+				h = 720
+			}
+			if fps <= 0 {
+				fps = 10
+			}
+
+			if existingStream != nil {
+				existingStream.Close()
+			}
+			sc, key, sErr := gw.StartStreamAndConnectMedia(ctx, "guild", guildID, channelID, w, h, fps)
+			if sErr != nil {
+				utils.StreamLogs.Warn("[Gateway Stream] Stream RTC fallback to signaling-only: %v", sErr)
+				_ = gw.CreateStream("guild", guildID, channelID, nil)
+				key = gateway.GenerateStreamKey("guild", guildID, channelID, gw.UserID())
+				_ = gw.SetStreamPaused(key, false)
+			} else {
+				utils.StreamLogs.Success("[Gateway Stream] Stream RTC + UDP connected (%dx%d @ %dfps)", w, h, fps)
+			}
+
+			s.mu.Lock()
+			s.streamConn = sc
+			s.activeStreamKey = key
+			if s.telemetryCancel != nil {
+				s.telemetryCancel()
+			}
+			tCtx, tCancel := context.WithCancel(context.Background())
+			s.telemetryCancel = tCancel
+			s.mu.Unlock()
+
+			if rc != nil {
+				go StartStreamTelemetryLoop(tCtx, rc, guildID, channelID, mediaSessionID, key)
+			}
+		}
 	}
 
 	s.cfg.RLock()
@@ -689,6 +751,10 @@ func (s *StreamingService) stopActiveStream() {
 	gw := s.client
 	key := s.activeStreamKey
 	s.activeStreamKey = ""
+	if s.telemetryCancel != nil {
+		s.telemetryCancel()
+		s.telemetryCancel = nil
+	}
 	if s.streamConn != nil {
 		s.streamConn.Close()
 		s.streamConn = nil

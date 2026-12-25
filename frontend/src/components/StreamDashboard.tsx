@@ -1,14 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
-  Clock,
   Eye,
   EyeOff,
-  Flame,
-  KeyRound,
-  ListMusic,
   Loader2,
-  Lock,
   Music,
   Play,
   Radio,
@@ -18,7 +13,6 @@ import {
   Terminal,
   Tv,
   Users2,
-  Volume2,
 } from 'lucide-react';
 import { AccountTokens, AuthUser, LogEntry, StreamStatus } from '../types';
 import { questApi, streamApi } from '../services/api';
@@ -34,7 +28,6 @@ interface StreamDashboardProps {
   loading: boolean;
   onRefresh: () => void;
   streamConnected: boolean;
-  onOpenLoginModal: () => void;
   logs?: LogEntry[];
 }
 
@@ -60,13 +53,6 @@ const PREDEFINED_SOURCES = [
     url: 'https://www.youtube.com/watch?v=4t4AQ15yj1M',
     icon: Music,
   },
-  {
-    id: 'cozy-game',
-    title: 'Lofi Hip Hop - Beats to Relax/Study',
-    desc: 'Âm thanh êm dịu, không gián đoạn cho Discord',
-    url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-    icon: Flame,
-  },
 ];
 
 export const StreamDashboard: React.FC<StreamDashboardProps> = ({
@@ -77,7 +63,6 @@ export const StreamDashboard: React.FC<StreamDashboardProps> = ({
   loading,
   onRefresh,
   streamConnected,
-  onOpenLoginModal,
   logs = [],
 }) => {
   const { toast } = useToast();
@@ -104,7 +89,7 @@ export const StreamDashboard: React.FC<StreamDashboardProps> = ({
     }
   }, [user?.tokens]);
 
-  const playing = Boolean(status?.stream.playing);
+  const playing = Boolean(status?.stream?.playing);
   const hasBothStreamTokens =
     Boolean(mainToken.trim() && viewerToken.trim()) ||
     Boolean(status?.config?.hasMainToken && status?.config?.hasViewerToken);
@@ -577,7 +562,9 @@ export const StreamDashboard: React.FC<StreamDashboardProps> = ({
               <div className="pt-2 border-t border-[#233129] grid grid-cols-2 gap-2 text-[11px] font-mono">
                 <div>
                   <span className="text-[#9aa8a0]">Ping: </span>
-                  <span className="text-[#f2f5f1] font-bold">{status?.bot?.ping ? `${status.bot.ping}ms` : '--'}</span>
+                  <span className="text-[#f2f5f1] font-bold">
+                    {status?.bot?.ping !== undefined ? `${status.bot.ping}ms` : '--'}
+                  </span>
                 </div>
                 <div className="text-right truncate">
                   <span className="text-[#9aa8a0]">Kênh: </span>

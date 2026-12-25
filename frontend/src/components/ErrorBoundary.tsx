@@ -30,9 +30,10 @@ export class ErrorBoundary extends Component<Props, State> {
 
   private handleReset = () => {
     try {
-      localStorage.removeItem('arychi_session_token');
-      localStorage.removeItem('arychi_oauth_user');
-      localStorage.removeItem('arychi_subscription');
+      localStorage.removeItem('hachiiro_session_token');
+      localStorage.removeItem('hachiiro_oauth_user');
+      localStorage.removeItem('hachiiro_subscription');
+      localStorage.removeItem('hachiiro_discord_token');
     } catch {}
     window.location.href = '/';
   };
@@ -40,7 +41,7 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#07080C] text-slate-200 flex items-center justify-center p-6">
+        <div className="min-h-screen bg-[#0B0D12] text-slate-200 flex items-center justify-center p-6">
           <div className="surface p-8 max-w-lg w-full text-center space-y-5 border border-line">
             <div className="w-12 h-12 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 mx-auto grid place-items-center">
               <AlertTriangle className="w-6 h-6" />

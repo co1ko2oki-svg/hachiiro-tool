@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Gamepad2, Video } from 'lucide-react';
 import { QuestDTO } from '../types';
 
@@ -67,6 +67,11 @@ export const QuestThumbnail: React.FC<QuestThumbnailProps> = ({
   const [candidateIndex, setCandidateIndex] = useState(0);
   const [hasLoaded, setHasLoaded] = useState(false);
 
+  useEffect(() => {
+    setCandidateIndex(0);
+    setHasLoaded(false);
+  }, [quest.id, candidateUrls]);
+
   const currentUrl = candidateUrls[candidateIndex];
   const allCandidatesFailed = candidateIndex >= candidateUrls.length;
 
@@ -86,14 +91,14 @@ export const QuestThumbnail: React.FC<QuestThumbnailProps> = ({
   if (allCandidatesFailed || !currentUrl) {
     return (
       <div
-        className={`${containerSizeClass} flex items-center justify-center shrink-0 bg-gradient-to-br from-[#212c27] via-[#1a231f] to-[#141b17] border border-[#3b4c42] relative overflow-hidden select-none shadow-sm ${className}`}
+        className={`${containerSizeClass} flex items-center justify-center shrink-0 bg-raised border border-line relative overflow-hidden select-none ${className}`}
         title={quest.name}
         aria-hidden="true"
       >
         {isVideo ? (
-          <Video className={`${iconSizeClass} text-[#8e96e8]`} />
+          <Video className={`${iconSizeClass} text-slate-300`} />
         ) : (
-          <Gamepad2 className={`${iconSizeClass} text-[#72b991]`} />
+          <Gamepad2 className={`${iconSizeClass} text-slate-300`} />
         )}
       </div>
     );
@@ -101,15 +106,14 @@ export const QuestThumbnail: React.FC<QuestThumbnailProps> = ({
 
   return (
     <div
-      className={`${containerSizeClass} relative overflow-hidden shrink-0 bg-[#161e1a] border border-[#2d3b33] select-none ${className}`}
+      className={`${containerSizeClass} relative overflow-hidden shrink-0 bg-canvas border border-line select-none ${className}`}
     >
-      {/* Subtle skeleton placeholder while image fades in */}
       {!hasLoaded && (
-        <div className="absolute inset-0 bg-[#1a231f] flex items-center justify-center text-[#9aa8a0]">
+        <div className="absolute inset-0 bg-raised flex items-center justify-center text-slate-400">
           {isVideo ? (
-            <Video className="w-3.5 h-3.5 opacity-40 text-[#8e96e8]" />
+            <Video className="w-3.5 h-3.5 opacity-40" />
           ) : (
-            <Gamepad2 className="w-3.5 h-3.5 opacity-40 text-[#72b991]" />
+            <Gamepad2 className="w-3.5 h-3.5 opacity-40" />
           )}
         </div>
       )}
@@ -127,5 +131,98 @@ export const QuestThumbnail: React.FC<QuestThumbnailProps> = ({
         }`}
       />
     </div>
+  );
+};
+
+export const QuestBanner: React.FC<{ quest: QuestDTO }> = ({ quest }) => {
+  const isVideo = quest.task.type.includes('VIDEO');
+
+  const candidates = useMemo(() => {
+    const list: string[] = [];
+    const pushUnique = (u: string) => {
+      if (u && !list.includes(u)) list.push(u);
+    };
+    const add = (url?: string | null) => {
+      if (!url || typeof url !== 'string') return;
+      const trimmed = url.trim();
+      if (!trimmed) return;
+      pushUnique(trimmed);
+
+      const bases = [trimmed];
+      if (trimmed.includes('/quest-assets/')) {
+        bases.push(trimmed.replace('/quest-assets/', '/quests/'));
+      } else if (trimmed.includes('/quests/')) {
+        bases.push(trimmed.replace('/quests/', '/quest-assets/'));
+      }
+
+      for (const b of bases) {
+        pushUnique(b);
+        if (b.endsWith('.png')) {
+          pushUnique(b.slice(0, -4) + '.jpg');
+          pushUnique(b.slice(0, -4) + '.webp');
+        }
+      }
+    };
+
+    add(quest.assets?.hero);
+    add(quest.assets?.banner);
+    add(quest.assets?.gameTile);
+    add(quest.application?.iconUrl);
+    add(quest.rewards?.assetUrl);
+    return list;
+  }, [
+    quest.assets?.hero,
+    quest.assets?.banner,
+    quest.assets?.gameTile,
+    quest.application?.iconUrl,
+    quest.rewards?.assetUrl,
+  ]);
+
+  const [idx, setIdx] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setIdx(0);
+    setLoaded(false);
+  }, [quest.id, candidates]);
+
+  const src = candidates[idx];
+  const failedAll = idx >= candidates.length || !src;
+
+  if (failedAll) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#13161C] via-[#0D0F13] to-[#08090C] text-slate-400">
+        {isVideo ? <Video className="w-8 h-8 opacity-40" /> : <Gamepad2 className="w-8 h-8 opacity-40" />}
+        <span className="text-xs font-medium text-slate-400 px-4 truncate max-w-full">
+          {quest.application?.name || quest.name}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {!loaded && (
+        <div className="absolute inset-0 bg-gradient-to-br from-[#13161C] to-[#090A0D] flex items-center justify-center">
+          {isVideo ? <Video className="w-7 h-7 text-slate-600" /> : <Gamepad2 className="w-7 h-7 text-slate-600" />}
+        </div>
+      )}
+      <img
+        key={src}
+        src={src}
+        alt=""
+        aria-hidden="true"
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setLoaded(true)}
+        onError={() => {
+          setLoaded(false);
+          setIdx((prev) => prev + 1);
+        }}
+        className={`w-full h-full object-cover transition-opacity duration-300 ${
+          loaded ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+    </>
   );
 };

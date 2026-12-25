@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"arychi-web/backend/internal/config"
+	"arychi-web/backend/internal/security"
 	"arychi-web/backend/internal/utils"
 )
 
@@ -67,16 +68,25 @@ func (u *UserManager) init() {
 	defer u.mu.Unlock()
 
 	if data, err := os.ReadFile(u.usersFile); err == nil {
-		var parsed UsersDatabase
-		if err := json.Unmarshal(data, &parsed); err == nil {
-			if parsed.Users == nil {
-				parsed.Users = []StoredUser{}
+		if plain, openErr := security.OpenJSON(u.dataDir, data); openErr == nil {
+			var parsed UsersDatabase
+			if err := json.Unmarshal(plain, &parsed); err == nil {
+				if parsed.Users == nil {
+					parsed.Users = []StoredUser{}
+				}
+				u.db = parsed
+				if len(bytesTrimSpace(data)) > 0 && bytesTrimSpace(data)[0] == '{' {
+					u.saveToFileLocked()
+				}
+				return
 			}
-			u.db = parsed
-			return
 		}
 	}
 	u.saveToFileLocked()
+}
+
+func bytesTrimSpace(b []byte) []byte {
+	return []byte(strings.TrimSpace(string(b)))
 }
 
 func (u *UserManager) saveToFileLocked() {
@@ -86,7 +96,12 @@ func (u *UserManager) saveToFileLocked() {
 		utils.AddQuestLog("error", fmt.Sprintf("Failed to write users database: %v", err))
 		return
 	}
-	if err := os.WriteFile(u.usersFile, data, 0644); err != nil {
+	sealed, sealErr := security.SealJSON(u.dataDir, data)
+	if sealErr != nil {
+		utils.AddQuestLog("error", fmt.Sprintf("Failed to encrypt users database: %v", sealErr))
+		return
+	}
+	if err := os.WriteFile(u.usersFile, sealed, 0600); err != nil {
 		utils.AddQuestLog("error", fmt.Sprintf("Failed to write users database: %v", err))
 	}
 }

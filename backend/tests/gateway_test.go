@@ -1,9 +1,11 @@
 package tests
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"arychi-web/backend/internal/discord/gateway"
 	"arychi-web/backend/internal/discord/reconnect"
 	"arychi-web/backend/internal/discord/sessions"
+	"arychi-web/backend/internal/security"
 	"arychi-web/backend/internal/utils"
 	"github.com/gorilla/websocket"
 )
@@ -247,5 +250,172 @@ func TestGatewayLifecycleIdentifyHeartbeatAndVoiceSignaling(t *testing.T) {
 	metrics := client.GetMetrics()
 	if metrics.IdentifiesSent < 1 || metrics.HeartbeatsSent < 1 || metrics.HeartbeatACKs < 1 {
 		t.Errorf("unexpected gateway metrics: %+v", metrics)
+	}
+}
+
+func TestGatewayDuplicateStartAndZombieReconnect(t *testing.T) {
+	upgrader := websocket.Upgrader{
+		CheckOrigin: func(r *http.Request) bool { return true },
+	}
+
+	var identifyCount int32
+	var resumeCount int32
+	var connCount int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		curConn := atomic.AddInt32(&connCount, 1)
+
+		_ = conn.WriteJSON(map[string]any{
+			"op": events.OpHello,
+			"d":  map[string]any{"heartbeat_interval": 80},
+		})
+
+		for {
+			_, msgBytes, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var pkt events.GatewayPayload
+			if json.Unmarshal(msgBytes, &pkt) != nil {
+				continue
+			}
+			switch pkt.Op {
+			case events.OpIdentify:
+				atomic.AddInt32(&identifyCount, 1)
+				seq := int64(1)
+				_ = conn.WriteJSON(map[string]any{
+					"op": events.OpDispatch,
+					"t":  events.EventReady,
+					"s":  seq,
+					"d": map[string]any{
+						"v":                  10,
+						"session_id":         "sess_zombie_test",
+						"resume_gateway_url": "ws://" + r.Host,
+						"user":               map[string]any{"id": "111", "username": "Tester"},
+					},
+				})
+			case events.OpResume:
+				atomic.AddInt32(&resumeCount, 1)
+				seq := int64(2)
+				_ = conn.WriteJSON(map[string]any{
+					"op": events.OpDispatch,
+					"t":  events.EventResumed,
+					"s":  seq,
+					"d":  map[string]any{},
+				})
+			case events.OpHeartbeat:
+				// Deliberately skip ACK on connection #1 to trigger zombie detection.
+				if curConn > 1 {
+					_ = conn.WriteJSON(map[string]any{"op": events.OpHeartbeatACK})
+				}
+			}
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	client := gateway.NewClient(gateway.ClientOptions{
+		Token:      "test_token_zombie_1234",
+		GatewayURL: wsURL,
+		MinBackoff: 50 * time.Millisecond,
+		MaxBackoff: 200 * time.Millisecond,
+		Logger:     utils.NewLogHub(50, ""),
+	})
+	defer client.Close()
+
+	if err := client.Connect(); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	// Duplicate StartAsync and Connect must be no-ops.
+	client.StartAsync()
+	_ = client.Connect()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if atomic.LoadInt32(&resumeCount) >= 1 {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+
+	if got := atomic.LoadInt32(&identifyCount); got != 1 {
+		t.Fatalf("expected exactly 1 Identify, got %d", got)
+	}
+	if atomic.LoadInt32(&resumeCount) < 1 {
+		t.Fatalf("expected zombie reconnect to trigger OpResume")
+	}
+
+	m := client.Metrics()
+	if m.LastDialMs < 0 {
+		t.Errorf("expected non-negative LastDialMs, got %d", m.LastDialMs)
+	}
+	if m.TotalResumes < 1 {
+		t.Errorf("expected TotalResumes >= 1, got %d", m.TotalResumes)
+	}
+}
+
+func TestVoiceMediaConnectionNoFalseReadyOnDialFail(t *testing.T) {
+	mc := gateway.NewMediaConnection("guild1", "user1", "chan1")
+	defer mc.Close()
+
+	go mc.SetSession("sess_1")
+	go mc.SetTokens("127.0.0.1:1", "tok_1")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	err := mc.WaitReady(ctx)
+	if err == nil {
+		t.Fatalf("expected WaitReady to fail on unreachable voice endpoint, got nil")
+	}
+}
+
+func TestSecurityVaultAndObfuscation(t *testing.T) {
+	dir, err := os.MkdirTemp("", "vault_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	secret := "mfa.super_secret_discord_token_value"
+	sealed, err := security.ProtectSecret(dir, secret)
+	if err != nil {
+		t.Fatalf("ProtectSecret failed: %v", err)
+	}
+	if strings.Contains(sealed, secret) {
+		t.Fatalf("sealed output must not contain plaintext")
+	}
+	unsealed, err := security.UnprotectSecret(dir, sealed)
+	if err != nil || unsealed != secret {
+		t.Fatalf("UnprotectSecret mismatch: %v %q", err, unsealed)
+	}
+
+	const seed = uint32(0x5A17C0DE)
+	masked := security.MaskBytes(seed, "https://discord.com/api/v10")
+	if strings.Contains(string(masked), "discord") {
+		t.Fatalf("masked bytes should not contain plaintext")
+	}
+	if got := security.UnmaskBytes(seed, masked); got != "https://discord.com/api/v10" {
+		t.Fatalf("UnmaskBytes got %q", got)
+	}
+	if security.DiscordAPIBaseV10() != "https://discord.com/api/v10" {
+		t.Fatalf("unexpected v10 base: %q", security.DiscordAPIBaseV10())
+	}
+	if security.DiscordAPIBaseV9() != "https://discord.com/api/v9" {
+		t.Fatalf("unexpected v9 base: %q", security.DiscordAPIBaseV9())
+	}
+	if security.DiscordGatewayURL() != "wss://gateway.discord.gg/?v=10&encoding=json" {
+		t.Fatalf("unexpected gateway url: %q", security.DiscordGatewayURL())
+	}
+	if security.RemoteAuthQRURL() != "wss://remote-auth-gateway.discord.gg/?v=2" {
+		t.Fatalf("unexpected qr url: %q", security.RemoteAuthQRURL())
+	}
+	if !strings.Contains(security.DesktopUserAgent(), "Electron/37.6.0") {
+		t.Fatalf("unexpected ua: %q", security.DesktopUserAgent())
 	}
 }

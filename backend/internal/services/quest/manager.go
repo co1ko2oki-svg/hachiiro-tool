@@ -121,12 +121,52 @@ func (qm *QuestManager) Upsert(q *Quest) {
 	qm.quests[q.ID()] = q
 }
 
+func isQuestTaskAutomatable(taskName string) bool {
+	switch taskName {
+	case TaskWatchVideo,
+		TaskWatchVideoOnMobile,
+		TaskPlayOnDesktop,
+		TaskPlayOnDesktopV2,
+		TaskPlayOnXbox,
+		TaskPlayOnPlaystation,
+		TaskPlayActivity,
+		TaskAchievementInActivity:
+		return true
+	default:
+		return false
+	}
+}
+
+func firstTaskName(tasks map[string]QuestTaskEntry) string {
+	for _, name := range OrderedTaskNames {
+		if _, ok := tasks[name]; ok {
+			return name
+		}
+	}
+	return ""
+}
+
+func isDiscordUnauthorized(err error) bool {
+	if err == nil {
+		return false
+	}
+	var apiErr *rest.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == 401 {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "(401)") || strings.Contains(msg, "401:") || strings.Contains(msg, "Unauthorized")
+}
+
 func (qm *QuestManager) FilterQuestsValidToDo() []*Quest {
 	now := time.Now()
 	all := qm.List()
 	out := make([]*Quest, 0, len(all))
 	for _, q := range all {
-		if !q.IsCompleted() && !q.IsExpired(now) {
+		if q.IsCompleted() || q.IsExpired(now) {
+			continue
+		}
+		if isQuestTaskAutomatable(firstTaskName(q.Config().TaskConfigV2.Tasks)) {
 			out = append(out, q)
 		}
 	}
@@ -260,6 +300,40 @@ func (qm *QuestManager) DoingQuest(ctx context.Context, quest *Quest, onProgress
 		return nil
 	}
 
+	taskName := firstTaskName(tasks)
+	if taskName == "" {
+		utils.AddQuestLog("warn", fmt.Sprintf("Unknown or unsupported task type for quest \"%s\".", questName), quest.ID())
+		if onProgress != nil {
+			onProgress(QuestProgressEvent{
+				QuestID:   quest.ID(),
+				QuestName: questName,
+				TaskType:  "UNKNOWN",
+				Status:    "error",
+				Message:   "Unsupported task type.",
+			})
+		}
+		return nil
+	}
+
+	secondsNeeded := tasks[taskName].Target
+	secondsDone := qm.getProgressSeconds(quest, taskName)
+
+	if taskName == TaskStreamOnDesktop {
+		utils.AddQuestLog("warn", fmt.Sprintf("STREAM_ON_DESKTOP requires Discord Desktop Client: %s", questName), quest.ID())
+		if onProgress != nil {
+			onProgress(QuestProgressEvent{
+				QuestID:        quest.ID(),
+				QuestName:      questName,
+				TaskType:       TaskStreamOnDesktop,
+				CurrentSeconds: secondsDone,
+				TargetSeconds:  secondsNeeded,
+				Status:         "error",
+				Message:        "STREAM_ON_DESKTOP requires Discord Desktop Client.",
+			})
+		}
+		return nil
+	}
+
 	if !quest.IsEnrolledQuest() {
 		platformLabel := "Desktop"
 		if isAndroid {
@@ -277,14 +351,21 @@ func (qm *QuestManager) DoingQuest(ctx context.Context, quest *Quest, onProgress
 		}
 		if _, err := qm.AcceptQuest(ctx, quest, isAndroid); err != nil {
 			utils.AddQuestLog("error", fmt.Sprintf("Failed to enroll in quest \"%s\": %v", questName, err), quest.ID())
+			errMsg := fmt.Sprintf("Enrollment failed: %v", err)
+			if isDiscordUnauthorized(err) {
+				errMsg = "Token Discord không hợp lệ hoặc đã hết hạn (401)."
+			}
 			if onProgress != nil {
 				onProgress(QuestProgressEvent{
 					QuestID:   quest.ID(),
 					QuestName: questName,
 					TaskType:  "ENROLL",
 					Status:    "error",
-					Message:   fmt.Sprintf("Enrollment failed: %v", err),
+					Message:   errMsg,
 				})
+			}
+			if isDiscordUnauthorized(err) {
+				return err
 			}
 			return nil
 		}
@@ -293,58 +374,16 @@ func (qm *QuestManager) DoingQuest(ctx context.Context, quest *Quest, onProgress
 	}
 
 	appName := cfg.Application.Name
-	taskName := ""
-	for _, name := range OrderedTaskNames {
-		if _, ok := tasks[name]; ok {
-			taskName = name
-			break
-		}
-	}
-
-	if taskName == "" {
-		utils.AddQuestLog("warn", fmt.Sprintf("Unknown or unsupported task type for quest \"%s\".", questName), quest.ID())
-		if onProgress != nil {
-			onProgress(QuestProgressEvent{
-				QuestID:   quest.ID(),
-				QuestName: questName,
-				TaskType:  "UNKNOWN",
-				Status:    "error",
-				Message:   "Unsupported task type.",
-			})
-		}
-		return nil
-	}
-
-	secondsNeeded := tasks[taskName].Target
-	secondsDone := 0
-	if us := quest.UserStatus(); us != nil && us.Progress != nil {
-		if p, ok := us.Progress[taskName]; ok {
-			secondsDone = int(p.Value)
-		}
-	}
 
 	switch taskName {
 	case TaskWatchVideo, TaskWatchVideoOnMobile:
-		qm.doingWatchVideoQuest(ctx, quest, questName, secondsNeeded, secondsDone, isAndroid, onProgress)
+		return qm.doingWatchVideoQuest(ctx, quest, questName, secondsNeeded, secondsDone, isAndroid, onProgress)
 	case TaskPlayOnXbox, TaskPlayOnPlaystation, TaskPlayOnDesktop, TaskPlayOnDesktopV2:
-		qm.doingPlayOnPlatformQuest(ctx, quest, questName, secondsNeeded, taskName, appName, onProgress)
+		return qm.doingPlayOnPlatformQuest(ctx, quest, questName, secondsNeeded, taskName, appName, onProgress)
 	case TaskPlayActivity:
-		qm.doingPlayActivityQuest(ctx, quest, questName, secondsNeeded, taskName, appName, onProgress)
-	case TaskStreamOnDesktop:
-		utils.AddQuestLog("warn", fmt.Sprintf("STREAM_ON_DESKTOP is not supported via selfbot node. Complete in desktop app: %s", questName), quest.ID())
-		if onProgress != nil {
-			onProgress(QuestProgressEvent{
-				QuestID:        quest.ID(),
-				QuestName:      questName,
-				TaskType:       TaskStreamOnDesktop,
-				CurrentSeconds: secondsDone,
-				TargetSeconds:  secondsNeeded,
-				Status:         "error",
-				Message:        "STREAM_ON_DESKTOP requires Discord Desktop Client.",
-			})
-		}
+		return qm.doingPlayActivityQuest(ctx, quest, questName, secondsNeeded, taskName, appName, onProgress)
 	case TaskAchievementInActivity:
-		qm.doingAchievementInActivityQuest(ctx, quest, questName, onProgress)
+		return qm.doingAchievementInActivityQuest(ctx, quest, questName, onProgress)
 	default:
 		utils.AddQuestLog("warn", fmt.Sprintf("Unsupported quest type. Use Discord app for: %s", questName), quest.ID())
 	}
@@ -352,7 +391,7 @@ func (qm *QuestManager) DoingQuest(ctx context.Context, quest *Quest, onProgress
 	return nil
 }
 
-func (qm *QuestManager) doingWatchVideoQuest(ctx context.Context, quest *Quest, questName string, secondsNeeded, initialSecondsDone int, isAndroid bool, onProgress QuestProgressCallback) {
+func (qm *QuestManager) doingWatchVideoQuest(ctx context.Context, quest *Quest, questName string, secondsNeeded, initialSecondsDone int, isAndroid bool, onProgress QuestProgressCallback) error {
 	const (
 		maxFuture = 10
 		speed     = 7
@@ -392,7 +431,7 @@ func (qm *QuestManager) doingWatchVideoQuest(ctx context.Context, quest *Quest, 
 					Message:          "Task stopped by user.",
 				})
 			}
-			return
+			return nil
 		}
 
 		maxAllowed := int(time.Since(enrolledAt).Seconds()) + maxFuture
@@ -413,7 +452,7 @@ func (qm *QuestManager) doingWatchVideoQuest(ctx context.Context, quest *Quest, 
 			}
 			respBytes, err := qm.client.Post(ctx, fmt.Sprintf("/quests/%s/video-progress", quest.ID()), reqOpts)
 			if err != nil {
-				if strings.Contains(err.Error(), "401") || strings.Contains(err.Error(), "Unauthorized") {
+				if isDiscordUnauthorized(err) {
 					utils.AddQuestLog("error", fmt.Sprintf("Authentication error for \"%s\". Halting to protect account from lock.", questName), quest.ID())
 					if onProgress != nil {
 						onProgress(QuestProgressEvent{
@@ -421,15 +460,14 @@ func (qm *QuestManager) doingWatchVideoQuest(ctx context.Context, quest *Quest, 
 							QuestName: questName,
 							TaskType:  TaskWatchVideo,
 							Status:    "error",
-							Message:   "Token Discord không hợp lệ hoặc đã hết hạn.",
+							Message:   "Token Discord không hợp lệ hoặc đã hết hạn (401).",
 						})
 					}
-					return
+					return err
 				}
 				consecutiveErrors++
-				utils.AddQuestLog("warn", fmt.Sprintf("Video progress error for \"%s\" (attempt %d/3): %v", questName, consecutiveErrors, err), quest.ID())
-				if consecutiveErrors >= 3 {
-					utils.AddQuestLog("error", fmt.Sprintf("Aborting video quest \"%s\" after 3 consecutive errors.", questName), quest.ID())
+				utils.AddQuestLog("error", fmt.Sprintf("Video progress failed for \"%s\": %v. Stopping without retry.", questName, err), quest.ID())
+				if consecutiveErrors >= 1 {
 					if onProgress != nil {
 						pct := 0
 						if secondsNeeded > 0 {
@@ -444,10 +482,10 @@ func (qm *QuestManager) doingWatchVideoQuest(ctx context.Context, quest *Quest, 
 							ProgressPercent:  pct,
 							RemainingMinutes: int(math.Ceil(float64(secondsNeeded-secondsDone) / 60.0)),
 							Status:           "error",
-							Message:          fmt.Sprintf("Failed after 3 network errors: %v", err),
+							Message:          fmt.Sprintf("Dừng do lỗi: %v", err),
 						})
 					}
-					return
+					return nil
 				}
 			} else {
 				consecutiveErrors = 0
@@ -527,9 +565,10 @@ func (qm *QuestManager) doingWatchVideoQuest(ctx context.Context, quest *Quest, 
 			Message:          "Quest completed successfully!",
 		})
 	}
+	return nil
 }
 
-func (qm *QuestManager) doingPlayOnPlatformQuest(ctx context.Context, quest *Quest, questName string, secondsNeeded int, taskName, applicationName string, onProgress QuestProgressCallback) {
+func (qm *QuestManager) doingPlayOnPlatformQuest(ctx context.Context, quest *Quest, questName string, secondsNeeded int, taskName, applicationName string, onProgress QuestProgressCallback) error {
 	const interval = 20
 	consecutiveErrors := 0
 	appID := quest.Config().Application.ID
@@ -566,7 +605,7 @@ func (qm *QuestManager) doingPlayOnPlatformQuest(ctx context.Context, quest *Que
 					Message:          "Game spoofing stopped by user.",
 				})
 			}
-			return
+			return nil
 		}
 
 		secondsDone := qm.getProgressSeconds(quest, taskName)
@@ -579,9 +618,12 @@ func (qm *QuestManager) doingPlayOnPlatformQuest(ctx context.Context, quest *Que
 		})
 		if err != nil {
 			consecutiveErrors++
-			utils.AddQuestLog("warn", fmt.Sprintf("Heartbeat error for \"%s\" (fail %d/5): %v", questName, consecutiveErrors, err), quest.ID())
-			if consecutiveErrors >= 5 {
-				utils.AddQuestLog("error", fmt.Sprintf("Aborting game spoofing for \"%s\" after 5 consecutive errors.", questName), quest.ID())
+			utils.AddQuestLog("error", fmt.Sprintf("Heartbeat failed for \"%s\": %v. Stopping without retry.", questName, err), quest.ID())
+			if consecutiveErrors >= 1 {
+				errMsg := fmt.Sprintf("Dừng do lỗi heartbeat: %v", err)
+				if isDiscordUnauthorized(err) {
+					errMsg = "Token Discord không hợp lệ hoặc đã hết hạn (401)."
+				}
 				if onProgress != nil {
 					pct := 0
 					if secondsNeeded > 0 {
@@ -596,10 +638,13 @@ func (qm *QuestManager) doingPlayOnPlatformQuest(ctx context.Context, quest *Que
 						ProgressPercent:  pct,
 						RemainingMinutes: int(math.Ceil(float64(secondsNeeded-secondsDone) / 60.0)),
 						Status:           "error",
-						Message:          fmt.Sprintf("Heartbeat failed repeatedly: %v", err),
+						Message:          errMsg,
 					})
 				}
-				return
+				if isDiscordUnauthorized(err) {
+					return err
+				}
+				return nil
 			}
 		} else {
 			consecutiveErrors = 0
@@ -673,9 +718,10 @@ func (qm *QuestManager) doingPlayOnPlatformQuest(ctx context.Context, quest *Que
 			Message:          "Quest completed successfully!",
 		})
 	}
+	return nil
 }
 
-func (qm *QuestManager) doingPlayActivityQuest(ctx context.Context, quest *Quest, questName string, secondsNeeded int, taskName, applicationName string, onProgress QuestProgressCallback) {
+func (qm *QuestManager) doingPlayActivityQuest(ctx context.Context, quest *Quest, questName string, secondsNeeded int, taskName, applicationName string, onProgress QuestProgressCallback) error {
 	const (
 		interval  = 20
 		streamKey = "call:1:1"
@@ -708,7 +754,7 @@ func (qm *QuestManager) doingPlayActivityQuest(ctx context.Context, quest *Quest
 					Message:        "Activity stopped by user.",
 				})
 			}
-			return
+			return nil
 		}
 
 		secondsDone := qm.getProgressSeconds(quest, taskName)
@@ -721,9 +767,12 @@ func (qm *QuestManager) doingPlayActivityQuest(ctx context.Context, quest *Quest
 		})
 		if err != nil {
 			consecutiveErrors++
-			utils.AddQuestLog("warn", fmt.Sprintf("Activity heartbeat error for \"%s\" (fail %d/5): %v", questName, consecutiveErrors, err), quest.ID())
-			if consecutiveErrors >= 5 {
-				utils.AddQuestLog("error", fmt.Sprintf("Aborting activity quest \"%s\" after 5 consecutive errors.", questName), quest.ID())
+			utils.AddQuestLog("error", fmt.Sprintf("Activity heartbeat failed for \"%s\": %v. Stopping without retry.", questName, err), quest.ID())
+			if consecutiveErrors >= 1 {
+				errMsg := fmt.Sprintf("Dừng do lỗi activity heartbeat: %v", err)
+				if isDiscordUnauthorized(err) {
+					errMsg = "Token Discord không hợp lệ hoặc đã hết hạn (401)."
+				}
 				if onProgress != nil {
 					pct := 0
 					if secondsNeeded > 0 {
@@ -738,10 +787,13 @@ func (qm *QuestManager) doingPlayActivityQuest(ctx context.Context, quest *Quest
 						ProgressPercent:  pct,
 						RemainingMinutes: int(math.Ceil(float64(secondsNeeded-secondsDone) / 60.0)),
 						Status:           "error",
-						Message:          fmt.Sprintf("Activity heartbeat failed: %v", err),
+						Message:          errMsg,
 					})
 				}
-				return
+				if isDiscordUnauthorized(err) {
+					return err
+				}
+				return nil
 			}
 		} else {
 			consecutiveErrors = 0
@@ -812,16 +864,17 @@ func (qm *QuestManager) doingPlayActivityQuest(ctx context.Context, quest *Quest
 			Message:          "Quest completed successfully!",
 		})
 	}
+	return nil
 }
 
-func (qm *QuestManager) doingAchievementInActivityQuest(ctx context.Context, quest *Quest, questName string, onProgress QuestProgressCallback) {
+func (qm *QuestManager) doingAchievementInActivityQuest(ctx context.Context, quest *Quest, questName string, onProgress QuestProgressCallback) error {
 	cfg := quest.Config()
 	appID := cfg.Application.ID
 	appName := cfg.Application.Name
 	questTarget := cfg.TaskConfigV2.Tasks[TaskAchievementInActivity].Target
 
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 
 	if onProgress != nil {
@@ -859,6 +912,10 @@ func (qm *QuestManager) doingAchievementInActivityQuest(ctx context.Context, que
 	})
 	if err != nil {
 		utils.AddQuestLog("error", fmt.Sprintf("Error executing activity quest \"%s\": %v", questName, err), quest.ID())
+		errMsg := fmt.Sprintf("Unexpected error: %v", err)
+		if isDiscordUnauthorized(err) {
+			errMsg = "Token Discord không hợp lệ hoặc đã hết hạn (401)."
+		}
 		if onProgress != nil {
 			onProgress(QuestProgressEvent{
 				QuestID:       quest.ID(),
@@ -866,10 +923,13 @@ func (qm *QuestManager) doingAchievementInActivityQuest(ctx context.Context, que
 				TaskType:      TaskAchievementInActivity,
 				TargetSeconds: questTarget,
 				Status:        "error",
-				Message:       fmt.Sprintf("Unexpected error: %v", err),
+				Message:       errMsg,
 			})
 		}
-		return
+		if isDiscordUnauthorized(err) {
+			return err
+		}
+		return nil
 	}
 
 	var authRes struct {
@@ -895,11 +955,11 @@ func (qm *QuestManager) doingAchievementInActivityQuest(ctx context.Context, que
 				Message:       "No auth code received from Discord OAuth.",
 			})
 		}
-		return
+		return nil
 	}
 
 	if ctx.Err() != nil {
-		return
+		return nil
 	}
 
 	saysToken, activityRef, err := qm.client.AuthorizeDiscordSays(ctx, appID, quest.ID(), authCode)
@@ -915,7 +975,7 @@ func (qm *QuestManager) doingAchievementInActivityQuest(ctx context.Context, que
 				Message:       fmt.Sprintf("Discord Says authorization failed: %v", err),
 			})
 		}
-		return
+		return nil
 	}
 
 	if err := qm.client.ProgressDiscordSays(ctx, appID, quest.ID(), saysToken, questTarget, activityRef); err != nil {
@@ -930,7 +990,7 @@ func (qm *QuestManager) doingAchievementInActivityQuest(ctx context.Context, que
 				Message:       fmt.Sprintf("Progress update failed: %v", err),
 			})
 		}
-		return
+		return nil
 	}
 
 	if tokBytes, err := qm.client.Get(ctx, "/oauth2/tokens", nil); err == nil {
@@ -966,6 +1026,7 @@ func (qm *QuestManager) doingAchievementInActivityQuest(ctx context.Context, que
 			Message:          "Quest completed successfully!",
 		})
 	}
+	return nil
 }
 
 func (qm *QuestManager) getProgressSeconds(quest *Quest, taskName string) int {

@@ -5,18 +5,16 @@ import {
   Cookie,
   Eye,
   EyeOff,
-  Flame,
   Gamepad2,
-  KeyRound,
+  Globe,
   Loader2,
   Pause,
   Play,
-  RotateCcw,
   Sparkles,
-  Trophy,
 } from 'lucide-react';
 import { AccountTokens, AuthUser } from '../types';
 import { questApi } from '../services/api';
+import { useDiscordWebLogin } from '../hooks/useDiscordWebLogin';
 import { useToast } from './Toast';
 import { PageHeader, StatusDot } from './ui';
 
@@ -30,10 +28,8 @@ const PRESET_HOURS = [
 
 interface BadgeDashboardProps {
   user?: AuthUser | null;
-  sessionToken?: string;
   token?: string;
   onSaveQuestToken?: (newToken: string, updatedTokens?: Partial<AccountTokens>) => void;
-  onOpenLoginModal?: () => void;
 }
 
 export const BadgeDashboard: React.FC<BadgeDashboardProps> = ({
@@ -43,14 +39,11 @@ export const BadgeDashboard: React.FC<BadgeDashboardProps> = ({
 }) => {
   const { toast } = useToast();
 
-  // Credentials state (Token + Cookie)
-  const [tokenInput, setTokenInput] = useState(() => {
-    return token || user?.tokens?.questToken || localStorage.getItem('arychi_discord_token') || '';
-  });
+  // Credentials state (Cookie)
   const [cookieInput, setCookieInput] = useState(() => {
-    return localStorage.getItem('arychi_discord_cookie') || '';
+    return localStorage.getItem('hachiiro_discord_cookie') || '';
   });
-  const [showToken, setShowToken] = useState(false);
+  const [backendHasCookie, setBackendHasCookie] = useState(false);
   const [showCookie, setShowCookie] = useState(false);
   const [savingCreds, setSavingCreds] = useState(false);
 
@@ -63,17 +56,48 @@ export const BadgeDashboard: React.FC<BadgeDashboardProps> = ({
   const [activeJob, setActiveJob] = useState<any>(null);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
 
-  // Sync token prop from parent
+  // Sync cookie status automatically from backend vault / WebView2
+  const refreshCookieStatus = () => {
+    questApi
+      .getBadgeCredentials()
+      .then((res) => {
+        setBackendHasCookie(Boolean(res.hasCookie));
+      })
+      .catch(() => {});
+  };
+
   useEffect(() => {
-    if (token && !tokenInput) {
-      setTokenInput(token);
+    const savedCookie = localStorage.getItem('hachiiro_discord_cookie') || '';
+    if (savedCookie && !cookieInput) {
+      setCookieInput(savedCookie);
     }
+    refreshCookieStatus();
   }, [token]);
 
-  // Active token computation (only real non-empty string)
-  const activeToken = (tokenInput.trim() || token || user?.tokens?.questToken || '').trim();
+  const webCookieExtractor = useDiscordWebLogin({
+    onSuccess: (acc) => {
+      const tok = acc.tokens?.questToken || acc.token;
+      if (tok) {
+        onSaveQuestToken?.(tok, { questToken: tok });
+      }
+      refreshCookieStatus();
+      toast.success('Đã tự động đồng bộ Cookie Discord từ trình duyệt WebView2.');
+    },
+  });
+
+  useEffect(() => {
+    if (webCookieExtractor.webError) {
+      toast.error(webCookieExtractor.webError);
+    }
+  }, [webCookieExtractor.webError]);
+
+  const extractingCookie =
+    webCookieExtractor.webStatus === 'starting' || webCookieExtractor.webStatus === 'pending';
+
+  // Active token computation (auto-inherited from logged-in account)
+  const activeToken = (token || user?.tokens?.questToken || localStorage.getItem('hachiiro_discord_token') || '').trim();
   const hasValidToken = Boolean(activeToken && !activeToken.includes('...'));
-  const hasCookie = Boolean(cookieInput.trim() && !cookieInput.includes('...'));
+  const hasCookie = backendHasCookie || Boolean(cookieInput.trim() && !cookieInput.includes('...'));
 
   // Check active boost job ONLY if user actually has a real token
   useEffect(() => {
@@ -102,31 +126,29 @@ export const BadgeDashboard: React.FC<BadgeDashboardProps> = ({
 
   const handleSaveCredentials = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const tok = tokenInput.trim();
     const cook = cookieInput.trim();
 
-    if (!tok) {
-      toast.warning('Vui lòng nhập Discord User Token trước khi bấm Lưu');
+    if (!activeToken) {
+      toast.warning('Vui lòng kết nối tài khoản Discord ở thanh bên trước khi lưu');
       return;
     }
 
     setSavingCreds(true);
     try {
       await questApi.saveBadgeCredentials({
-        token: tok,
+        token: activeToken,
         cookie: cook,
       });
 
-      localStorage.setItem('arychi_discord_token', tok);
-      onSaveQuestToken?.(tok, { questToken: tok });
+      onSaveQuestToken?.(activeToken, { questToken: activeToken });
 
       if (cook) {
-        localStorage.setItem('arychi_discord_cookie', cook);
+        localStorage.setItem('hachiiro_discord_cookie', cook);
       } else {
-        localStorage.removeItem('arychi_discord_cookie');
+        localStorage.removeItem('hachiiro_discord_cookie');
       }
 
-      toast.success('Đã lưu Token & Cookie thành công! ✨');
+      toast.success('Đã lưu Cookie thành công.');
     } catch (err: any) {
       toast.error(err?.message || 'Không thể lưu thông tin xác thực');
     } finally {
@@ -219,17 +241,17 @@ export const BadgeDashboard: React.FC<BadgeDashboardProps> = ({
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Cày Giờ Chơi &amp; Game Hồ Sơ 🎮"
-        description="Tự động tăng số giờ chơi và mở khóa hơn 1.000+ tựa game hiển thị lung linh trên hồ sơ Discord cá nhân của bạn."
+        title="Cày Giờ Chơi & Game Hồ Sơ"
+        description="Tự động tăng số giờ chơi và mở khóa hơn 1.000+ tựa game hiển thị trên hồ sơ Discord của bạn."
         meta={
           <>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#1a231f] border border-[#2d3b33] text-xs font-mono text-[#8e96e8]">
-              <Sparkles className="w-3.5 h-3.5" />
-              Tự động 1.000+ Game
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#5865F2]/15 border border-[#5865F2]/30 text-[11px] font-mono text-[#9ba5ff]">
+              <Sparkles className="w-3 h-3" />
+              1.000+ Game
             </span>
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#1a231f] border border-[#2d3b33] text-xs font-mono text-[#72b991]">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-[#23A55A]/15 border border-[#23A55A]/30 text-[11px] font-mono text-[#4ade80]">
               <StatusDot tone="ok" />
-              Chạy nền máy chủ 24/7
+              Chạy nền ổn định
             </span>
           </>
         }
@@ -273,111 +295,81 @@ export const BadgeDashboard: React.FC<BadgeDashboardProps> = ({
         </div>
       )}
 
-      {/* Credentials Form (Token + Cookie) */}
-      <form onSubmit={handleSaveCredentials} className="surface p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#2d3b33] pb-3">
+      {/* Cookie Form (Token auto-inherited from logged-in account) */}
+      <form onSubmit={handleSaveCredentials} className="surface p-5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <span className="eyebrow text-[#8e96e8]">Xác thực tài khoản</span>
-            <h2 className="text-base font-bold text-[#f2f5f1] mt-0.5">
-              Cấu hình Token &amp; Cookie Discord
+            <h2 className="text-sm font-bold text-[#f2f5f1] flex items-center gap-2">
+              <Cookie className="w-4 h-4 text-[#72b991]" />
+              <span>Discord Cookie (cf_clearance - Tuỳ chọn)</span>
             </h2>
             <p className="text-xs text-[#9aa8a0] mt-0.5">
-              Cung cấp Token và Cookie để máy chủ gửi telemetry đồng bộ giờ chơi.
+              Token tự động lấy từ tài khoản đang đăng nhập. Chỉ cần dán thêm Cookie nếu muốn tăng ổn định telemetry.
             </p>
           </div>
 
-          <div className="flex items-center gap-3 text-xs font-mono">
+          <div className="flex items-center gap-3 text-xs font-mono shrink-0">
             <span className="inline-flex items-center gap-1.5 text-[#9aa8a0]">
               <StatusDot tone={hasValidToken ? 'ok' : 'error'} />
-              {hasValidToken ? 'Token Sẵn Sàng' : 'Thiếu Token'}
+              {hasValidToken ? 'Token Sẵn Sàng' : 'Chưa kết nối'}
             </span>
-            <span className="inline-flex items-center gap-1.5 text-[#9aa8a0]">
+            <span className="inline-flex items-center gap-1.5 text-slate-300">
               <StatusDot tone={hasCookie ? 'ok' : 'warn'} />
-              {hasCookie ? 'Cookie Sẵn Sàng' : 'Chưa có Cookie'}
+              {hasCookie ? 'Cookie Tự động Sẵn Sàng' : 'Chưa có Cookie'}
             </span>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label htmlFor="badge-token" className="field-label flex items-center gap-1.5">
-                <KeyRound className="w-3.5 h-3.5 text-[#8e96e8]" />
-                <span>Discord User Token (Bắt buộc)</span>
-              </label>
-              <button
-                type="button"
-                onClick={() => setShowToken((v) => !v)}
-                className="text-xs text-[#8e96e8] hover:text-[#f2f5f1] flex items-center gap-1"
-              >
-                {showToken ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                <span>{showToken ? 'Ẩn' : 'Hiện'}</span>
-              </button>
-            </div>
-            <input
-              id="badge-token"
-              type={showToken ? 'text' : 'password'}
-              value={tokenInput}
-              onChange={(e) => setTokenInput(e.target.value)}
-              placeholder="Dán Discord User Token của bạn..."
-              className="input font-mono text-xs"
-              autoComplete="off"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label htmlFor="badge-cookie" className="field-label flex items-center gap-1.5">
-                <Cookie className="w-3.5 h-3.5 text-[#72b991]" />
-                <span>Discord Cookie (cf_clearance - Khuyên dùng)</span>
-              </label>
-              <button
-                type="button"
-                onClick={() => setShowCookie((v) => !v)}
-                className="text-xs text-[#72b991] hover:text-[#f2f5f1] flex items-center gap-1"
-              >
-                {showCookie ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                <span>{showCookie ? 'Ẩn' : 'Hiện'}</span>
-              </button>
-            </div>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1">
             <input
               id="badge-cookie"
               type={showCookie ? 'text' : 'password'}
               value={cookieInput}
               onChange={(e) => setCookieInput(e.target.value)}
-              placeholder="Dán cf_clearance hoặc toàn bộ cookie Discord..."
-              className="input font-mono text-xs"
+              placeholder={
+                backendHasCookie
+                  ? 'Cookie đã được tự động đồng bộ từ phiên Discord Web...'
+                  : 'Dán cf_clearance hoặc bấm Tự động lấy Cookie...'
+              }
+              className="input font-mono text-xs w-full pr-16"
               autoComplete="off"
             />
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between pt-1">
-          <div className="text-sm">
-            {!hasValidToken ? (
-              <span className="text-[#d7ad69] flex items-center gap-1.5 font-medium">
-                <span>⚠️</span>
-                <span>Vui lòng nhập Token Discord trước khi khởi chạy</span>
-              </span>
-            ) : (
-              <span className="text-[#72b991] flex items-center gap-1.5 font-medium">
-                <span>✓</span>
-                <span>Token sẵn sàng, bạn có thể khởi chạy cày giờ chơi</span>
-              </span>
-            )}
+            <button
+              type="button"
+              onClick={() => setShowCookie((v) => !v)}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-emerald-400 hover:text-white flex items-center gap-1"
+            >
+              {showCookie ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+              <span>{showCookie ? 'Ẩn' : 'Hiện'}</span>
+            </button>
           </div>
 
           <button
+            type="button"
+            onClick={() => webCookieExtractor.startWebLogin()}
+            disabled={extractingCookie}
+            className="btn-secondary btn-sm px-3 shrink-0"
+          >
+            {extractingCookie ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Globe className="w-3.5 h-3.5 text-cyan-400" />
+            )}
+            <span>Tự động lấy Cookie</span>
+          </button>
+
+          <button
             type="submit"
-            disabled={savingCreds || !tokenInput.trim()}
-            className="btn-primary btn-sm px-4"
+            disabled={savingCreds || !hasValidToken}
+            className="btn-primary btn-sm px-4 shrink-0"
           >
             {savingCreds ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
               <CheckCircle2 className="w-3.5 h-3.5" />
             )}
-            <span>Lưu Thông Tin Xác Thực</span>
+            <span>Lưu Cookie</span>
           </button>
         </div>
       </form>

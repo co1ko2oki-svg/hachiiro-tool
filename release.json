@@ -1,0 +1,9 @@
+﻿{
+    "version":  "2.0.0",
+    "repo":  "co1ko2oki-svg/hachiiro-tool",
+    "releaseUrl":  "https://github.com/co1ko2oki-svg/hachiiro-tool/releases/tag/v2.0.0",
+    "downloadUrl":  "https://github.com/co1ko2oki-svg/hachiiro-tool/releases/download/v2.0.0/HachiiroTool.exe",
+    "setupUrl":  "https://github.com/co1ko2oki-svg/hachiiro-tool/releases/download/v2.0.0/HachiiroSetup.exe",
+    "sha256":  "c6fccc0d27e0b69044648a26382cbf0a1dc44a3bc3264632927420b4b6ef7bff",
+    "notes":  "Hachiiro Tool v2.0.0"
+}

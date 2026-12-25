@@ -40,22 +40,24 @@ type ClientSession struct {
 }
 
 type QuestService struct {
-	mu          sync.RWMutex
-	clients     map[string]*ClientSession
-	jobs        map[string]*QuestJob
-	jobOrder    []string
-	subscribers map[int]JobEventSubscriber
-	nextSubID   int
-	httpClient  *http.Client
+	mu           sync.RWMutex
+	clients      map[string]*ClientSession
+	jobs         map[string]*QuestJob
+	jobOrder     []string
+	batchCancels map[string]context.CancelFunc
+	subscribers  map[int]JobEventSubscriber
+	nextSubID    int
+	httpClient   *http.Client
 }
 
 func NewQuestService() *QuestService {
 	return &QuestService{
-		clients:     make(map[string]*ClientSession),
-		jobs:        make(map[string]*QuestJob),
-		jobOrder:    make([]string, 0),
-		subscribers: make(map[int]JobEventSubscriber),
-		httpClient:  &http.Client{Timeout: 15 * time.Second},
+		clients:      make(map[string]*ClientSession),
+		jobs:         make(map[string]*QuestJob),
+		jobOrder:     make([]string, 0),
+		batchCancels: make(map[string]context.CancelFunc),
+		subscribers:  make(map[int]JobEventSubscriber),
+		httpClient:   &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
@@ -388,6 +390,9 @@ func (s *QuestService) StartQuest(ctx context.Context, token, questID string) (*
 			job.CompletedAt = &now
 			s.mu.Unlock()
 			utils.AddQuestLog("error", fmt.Sprintf("Error in quest \"%s\": %v", questName, err), questID)
+			if isDiscordUnauthorized(err) {
+				s.StopAllQuests(token)
+			}
 			return
 		}
 
@@ -438,16 +443,156 @@ func (s *QuestService) StartAllQuests(ctx context.Context, token string) ([]Ques
 		return nil, err
 	}
 	valid := qm.FilterQuestsValidToDo()
-	utils.AddQuestLog("info", fmt.Sprintf("Found %d valid quests to start for %s", len(valid), utils.MaskToken(token)))
+	utils.AddQuestLog("info", fmt.Sprintf("Found %d eligible quests to run safely for %s", len(valid), utils.MaskToken(token)))
+
+	tokenKey := utils.HashToken(token)
+	s.mu.Lock()
+	if prevCancel, ok := s.batchCancels[tokenKey]; ok && prevCancel != nil {
+		prevCancel()
+	}
+	batchCtx, batchCancel := context.WithCancel(context.Background())
+	s.batchCancels[tokenKey] = batchCancel
+	s.mu.Unlock()
+
+	const maxConcurrentAutoQuests = 2
+	const startStagger = 2500 * time.Millisecond
 
 	jobs := make([]QuestJob, 0, len(valid))
+	toQueue := make([]*Quest, 0, len(valid))
 	for _, q := range valid {
-		j, err := s.StartQuest(ctx, token, q.ID())
-		if err == nil && j != nil {
-			jobs = append(jobs, *j)
+		jobKey := fmt.Sprintf("%s:%s", tokenKey, q.ID())
+		s.mu.Lock()
+		if existing, ok := s.jobs[jobKey]; ok && (existing.Status == "running" || existing.Status == "enrolling" || existing.Status == "idle") {
+			jobs = append(jobs, *existing)
+			s.mu.Unlock()
+			continue
 		}
-		time.Sleep(500 * time.Millisecond)
+		dto := q.ToDTO()
+		questName := q.Config().Messages.QuestName
+		if questName == "" {
+			questName = "Quest"
+		}
+		job := &QuestJob{
+			QuestID:          q.ID(),
+			TokenKey:         tokenKey,
+			TokenMasked:      utils.MaskToken(token),
+			QuestName:        questName,
+			TaskType:         dto.Task.Type,
+			Status:           "idle",
+			ProgressPercent:  dto.Task.ProgressPercent,
+			CurrentSeconds:   dto.Task.CurrentSeconds,
+			TargetSeconds:    dto.Task.TargetSeconds,
+			RemainingMinutes: dto.Task.RemainingMinutes,
+			Message:          "Đang chờ lượt chạy...",
+			StartedAt:        time.Now().UnixMilli(),
+		}
+		if _, exists := s.jobs[jobKey]; !exists {
+			s.jobOrder = append(s.jobOrder, jobKey)
+		}
+		s.jobs[jobKey] = job
+		snap := *job
+		s.mu.Unlock()
+		s.emit("job:update", snap)
+		jobs = append(jobs, snap)
+		toQueue = append(toQueue, q)
 	}
+
+	go func() {
+		defer batchCancel()
+		sem := make(chan struct{}, maxConcurrentAutoQuests)
+		var wg sync.WaitGroup
+
+		for idx, q := range toQueue {
+			select {
+			case <-batchCtx.Done():
+				wg.Wait()
+				return
+			case sem <- struct{}{}:
+			}
+
+			jobKey := fmt.Sprintf("%s:%s", tokenKey, q.ID())
+			s.mu.RLock()
+			curJob := s.jobs[jobKey]
+			stillQueued := curJob != nil && curJob.Status == "idle"
+			s.mu.RUnlock()
+			if !stillQueued {
+				<-sem
+				continue
+			}
+
+			if idx > 0 {
+				select {
+				case <-batchCtx.Done():
+					<-sem
+					wg.Wait()
+					return
+				case <-time.After(startStagger):
+				}
+			}
+
+			wg.Add(1)
+			go func(targetQuest *Quest, jKey string) {
+				defer func() {
+					<-sem
+					wg.Done()
+				}()
+
+				jobCtx, jobCancel := context.WithCancel(batchCtx)
+				s.mu.Lock()
+				j := s.jobs[jKey]
+				if j == nil || j.Status != "idle" {
+					s.mu.Unlock()
+					jobCancel()
+					return
+				}
+				j.Status = "enrolling"
+				j.Message = "Đang bắt đầu nhiệm vụ..."
+				j.Cancel = jobCancel
+				snap := *j
+				s.mu.Unlock()
+				s.emit("job:update", snap)
+
+				err := qm.DoingQuest(jobCtx, targetQuest, func(ev QuestProgressEvent) {
+					s.mu.Lock()
+					j.Status = ev.Status
+					j.ProgressPercent = ev.ProgressPercent
+					j.CurrentSeconds = ev.CurrentSeconds
+					j.TargetSeconds = ev.TargetSeconds
+					j.RemainingMinutes = ev.RemainingMinutes
+					if ev.Message != "" {
+						j.Message = ev.Message
+					}
+					sSnap := *j
+					s.mu.Unlock()
+					s.emit("job:progress", sSnap)
+				})
+
+				s.mu.Lock()
+				if err != nil {
+					j.Status = "error"
+					j.Message = err.Error()
+					now := time.Now().UnixMilli()
+					j.CompletedAt = &now
+				} else if jobCtx.Err() == nil && j.Status != "error" && j.Status != "cancelled" {
+					j.Status = "completed"
+					j.ProgressPercent = 100
+					j.RemainingMinutes = 0
+					now := time.Now().UnixMilli()
+					j.CompletedAt = &now
+					j.Message = "Quest completed successfully!"
+				}
+				fSnap := *j
+				s.mu.Unlock()
+				s.emit("job:update", fSnap)
+
+				if err != nil && isDiscordUnauthorized(err) {
+					s.StopAllQuests(token)
+				}
+			}(q, jobKey)
+		}
+		wg.Wait()
+	}()
+
 	return jobs, nil
 }
 
@@ -457,6 +602,10 @@ func (s *QuestService) StopAllQuests(token string) int {
 
 	var stopped []QuestJob
 	s.mu.Lock()
+	if cancel, ok := s.batchCancels[tokenKey]; ok && cancel != nil {
+		cancel()
+		delete(s.batchCancels, tokenKey)
+	}
 	for key, job := range s.jobs {
 		if strings.HasPrefix(key, prefix) {
 			if job.Status == "running" || job.Status == "enrolling" || job.Status == "idle" {

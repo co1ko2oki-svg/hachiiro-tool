@@ -1,28 +1,37 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
-  ArrowRight,
-  Bot,
   CheckCircle2,
   ExternalLink,
+  Globe,
   KeyRound,
   Loader2,
   LogOut,
-  PlusCircle,
-  ShieldCheck,
+  Plus,
+  QrCode,
+  RefreshCw,
+  Smartphone,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { questApi } from '../services/api';
-import { AuthUser, UserSubscription } from '../types';
+import { AuthUser, SavedAccount, UserSubscription } from '../types';
 import { Dialog } from './ui';
-import { DiscordIcon } from './Navbar';
 import { useToast } from './Toast';
+import { HCaptchaWidget } from './HCaptchaWidget';
+import { useDiscordWebLogin } from '../hooks/useDiscordWebLogin';
 
 interface LoginModalProps {
   isOpen: boolean;
   onClose: () => void;
   user: AuthUser | null;
   onSaveAuth: (user: AuthUser | null, sessionToken: string, subscription: UserSubscription | null) => void;
+}
+
+interface CaptchaState {
+  sitekey: string;
+  rqdata?: string;
+  rqtoken?: string;
 }
 
 export const LoginModal: React.FC<LoginModalProps> = ({
@@ -32,46 +41,146 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onSaveAuth,
 }) => {
   const { toast } = useToast();
+  const [addingAccount, setAddingAccount] = useState(false);
+  const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
+
   const [error, setError] = useState<string | null>(null);
-  const [loginMethod, setLoginMethod] = useState<'oauth' | 'token'>('oauth');
+  const [loginMethod, setLoginMethod] = useState<'web' | 'qr' | 'token'>('web');
   const [tokenInput, setTokenInput] = useState('');
   const [tokenLoading, setTokenLoading] = useState(false);
 
-  const [oauthConfig, setOAuthConfig] = useState<{
-    discordConfigured: boolean;
-    discordClientId: string | null;
-    discordAuthUrl: string | null;
-    discordBotInviteUrl: string | null;
-  } | null>(null);
+  const {
+    webStatus,
+    webError,
+    startWebLogin,
+    cancelWebLogin,
+  } = useDiscordWebLogin({
+    onSuccess: (account, sessionToken, subscription) => {
+      onSaveAuth(account, sessionToken, subscription);
+      toast.success(`Đã lấy Token & đăng nhập: @${account.username}`);
+      setAddingAccount(false);
+      onClose();
+    },
+  });
+
+  // QR state
+  const [qrSessionId, setQrSessionId] = useState<string | null>(null);
+  const [qrImage, setQrImage] = useState<string | null>(null);
+  const [qrStatus, setQrStatus] = useState<
+    'idle' | 'loading' | 'pending' | 'scanned' | 'captcha' | 'expired' | 'cancelled' | 'error'
+  >('idle');
+  const [qrCaptcha, setQrCaptcha] = useState<CaptchaState | null>(null);
+  const [qrScannedUser, setQrScannedUser] = useState<{ id: string; username: string; avatarUrl?: string } | null>(null);
+  const qrSessionRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) {
+      setAddingAccount(false);
       setError(null);
-      questApi.getOAuthConfig()
-        .then((res) => setOAuthConfig(res.oauth))
-        .catch(() => {
-          setOAuthConfig({
-            discordConfigured: false,
-            discordClientId: null,
-            discordAuthUrl: null,
-            discordBotInviteUrl: null,
-          });
-        });
-    }
-  }, [isOpen]);
-
-  const handleDiscordOAuthRedirect = () => {
-    const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-    if (!isLocal && oauthConfig?.discordAuthUrl) {
-      window.location.href = oauthConfig.discordAuthUrl;
+      cancelWebLogin();
       return;
     }
-    const clientId = oauthConfig?.discordClientId || '1566061523636330497';
-    const redirectUri = window.location.origin;
-    window.location.href = `https://discord.com/oauth2/authorize?client_id=${clientId}&response_type=code&redirect_uri=${encodeURIComponent(
-      redirectUri
-    )}&scope=identify+guilds+guilds.join+email`;
-  };
+    questApi
+      .listSavedAccounts()
+      .then((res) => setSavedAccounts(res.users || []))
+      .catch(() => {});
+  }, [isOpen, cancelWebLogin]);
+
+  const stopQRSession = useCallback(() => {
+    if (qrSessionRef.current) {
+      questApi.cancelDiscordQR(qrSessionRef.current);
+      qrSessionRef.current = null;
+    }
+    setQrSessionId(null);
+    setQrImage(null);
+    setQrScannedUser(null);
+    setQrCaptcha(null);
+    setQrStatus('idle');
+  }, []);
+
+  const initQRLogin = useCallback(async () => {
+    stopQRSession();
+    setError(null);
+    setQrStatus('loading');
+    try {
+      const res = await questApi.startDiscordQR();
+      qrSessionRef.current = res.sessionId;
+      setQrSessionId(res.sessionId);
+      setQrImage(res.qrImage);
+      setQrStatus('pending');
+    } catch (err: any) {
+      setQrStatus('error');
+      setError(err?.message || 'Không thể khởi tạo mã QR Discord');
+    }
+  }, [stopQRSession]);
+
+  const showLoginForm = !user || addingAccount;
+
+  useEffect(() => {
+    if (isOpen && showLoginForm && loginMethod === 'qr') {
+      initQRLogin();
+      return () => stopQRSession();
+    }
+    stopQRSession();
+    return undefined;
+  }, [isOpen, showLoginForm, loginMethod, initQRLogin, stopQRSession]);
+
+  const finishTokenLogin = useCallback(
+    async (tok: string, label: string, cookie?: string) => {
+      if (cookie && cookie.trim()) {
+        localStorage.setItem('hachiiro_discord_cookie', cookie.trim());
+        questApi.saveBadgeCredentials({ token: tok, cookie: cookie.trim() }).catch(() => {});
+      }
+      const res = await questApi.oauthLogin({ accessToken: tok });
+      onSaveAuth(res.account, res.sessionToken, res.subscription);
+      toast.success(`${label}: @${res.account.username}`);
+      setAddingAccount(false);
+      onClose();
+    },
+    [onSaveAuth, onClose, toast]
+  );
+
+  useEffect(() => {
+    if (!isOpen || !showLoginForm || loginMethod !== 'qr' || !qrSessionId) return;
+    if (qrStatus !== 'pending' && qrStatus !== 'scanned') return;
+
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const st = await questApi.getDiscordQRStatus(qrSessionId);
+        if (cancelled) return;
+
+        if (st.status === 'scanned' && st.scannedUser) {
+          setQrStatus('scanned');
+          setQrScannedUser(st.scannedUser);
+        } else if (st.status === 'captcha' && st.captchaSitekey) {
+          clearInterval(timer);
+          setQrStatus('captcha');
+          setQrCaptcha({
+            sitekey: st.captchaSitekey,
+            rqdata: st.captchaRqdata,
+            rqtoken: st.captchaRqtoken,
+          });
+        } else if (st.status === 'completed' && st.token) {
+          clearInterval(timer);
+          qrSessionRef.current = null;
+          setQrSessionId(null);
+          await finishTokenLogin(st.token, 'Đã thêm & chuyển tài khoản', st.cookie);
+        } else if (st.status === 'expired' || st.status === 'cancelled' || st.status === 'error') {
+          clearInterval(timer);
+          setQrStatus(st.status);
+          if (st.error) setError(st.error);
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [isOpen, showLoginForm, loginMethod, qrSessionId, qrStatus, finishTokenLogin]);
 
   const handleDirectTokenLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,15 +191,23 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setError(null);
     setTokenLoading(true);
     try {
-      const res = await questApi.oauthLogin({ accessToken: tokenInput.trim() });
-      onSaveAuth(res.account, res.sessionToken, res.subscription);
-      toast.success(`Đã kết nối tài khoản Discord: @${res.account.username}`);
+      await finishTokenLogin(tokenInput.trim(), 'Đã kết nối tài khoản');
       setTokenInput('');
-      onClose();
     } catch (err: any) {
       setError(err?.message || 'Token Discord không hợp lệ hoặc đã hết hạn');
     } finally {
       setTokenLoading(false);
+    }
+  };
+
+  const handleQuickSwitch = async (id: string) => {
+    try {
+      const res = await questApi.switchSavedAccount(id);
+      onSaveAuth(res.account, res.sessionToken, res.subscription);
+      toast.success(`Đã chuyển sang @${res.account.username}`);
+      onClose();
+    } catch (err: any) {
+      toast.error(err?.message || 'Không thể chuyển tài khoản');
     }
   };
 
@@ -103,221 +220,263 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     <Dialog
       isOpen={isOpen}
       onClose={onClose}
-      title={user ? 'Tài khoản Discord đã kết nối' : 'Đăng nhập tài khoản Discord'}
-      description="Đăng nhập tài khoản Discord để đồng bộ và truy cập bảng điều khiển."
+      title={addingAccount ? 'Thêm tài khoản Discord khác' : user ? 'Tài khoản Discord' : 'Đăng nhập Discord'}
+      description={
+        addingAccount
+          ? 'Đăng nhập tài khoản mới để lưu vào danh sách và chuyển đổi nhanh.'
+          : 'Quản lý tài khoản đang dùng hoặc đăng nhập thêm tài khoản khác.'
+      }
     >
-      {user && (
-        <div className="flex items-center justify-between gap-3 pb-4 mb-4 border-b border-line">
-          <div className="flex items-center gap-3 min-w-0">
-            {user.avatarUrl ? (
-              <img
-                src={user.avatarUrl}
-                alt={user.username}
-                className="w-10 h-10 rounded-full border border-line shrink-0"
-              />
-            ) : (
-              <div className="icon-badge">
-                <UserCheck className="w-5 h-5 text-blue-400" />
-              </div>
-            )}
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
+      {user && !addingAccount ? (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-3 p-3.5 rounded-lg bg-canvas border border-line">
+            <div className="flex items-center gap-3 min-w-0">
+              {user.avatarUrl ? (
+                <img
+                  src={user.avatarUrl}
+                  alt={user.username}
+                  className="w-10 h-10 rounded-full border border-line shrink-0 object-cover"
+                />
+              ) : (
+                <div className="w-10 h-10 rounded-full bg-white/10 border border-line grid place-items-center shrink-0">
+                  <UserCheck className="w-5 h-5 text-white" />
+                </div>
+              )}
+              <div className="min-w-0">
                 <p className="text-sm font-semibold text-white truncate">@{user.username}</p>
-                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-mono bg-blue-500/10 text-blue-300 border border-blue-500/20">
-                  <Bot className="w-3 h-3" />
-                  Discord Linked
-                </span>
+                <p className="text-xs text-slate-400 truncate font-mono">
+                  {user.email || `ID: ${user.id}`}
+                </p>
               </div>
-              <p className="text-xs text-slate-300 truncate font-mono">
-                {user.email || `Discord ID: ${user.id}`}
-              </p>
             </div>
-          </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="btn-ghost btn-sm hover:text-rose-300 shrink-0 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Đăng xuất
-          </button>
-        </div>
-      )}
-
-      {user ? (
-        <div className="space-y-3">
-          <div className="p-3.5 rounded-xl bg-[#0E1017] border border-line space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-slate-300">Cổng đăng nhập:</span>
-              <span className="text-xs font-mono font-medium text-purple-300">
-                Discord Bot OAuth2
-              </span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-slate-300">Trạng thái tài khoản:</span>
-              <span className="text-xs font-medium text-emerald-400 flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Đã kết nối an toàn 💖
-              </span>
-            </div>
+            <button type="button" onClick={handleLogout} className="btn-danger btn-sm shrink-0">
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Đăng xuất</span>
+            </button>
           </div>
 
-          {oauthConfig?.discordBotInviteUrl && (
-            <a
-              href={oauthConfig.discordBotInviteUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="btn-secondary w-full justify-center flex items-center gap-2 text-xs"
-            >
-              <PlusCircle className="w-4 h-4 text-blue-400" />
-              <span>Thêm Bot Arychi vào Server Discord của bạn</span>
-              <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
-            </a>
+          {savedAccounts.length > 1 && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-mono uppercase text-slate-400">Chuyển nhanh tài khoản khác</p>
+              <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                {savedAccounts
+                  .filter((a) => a.id !== user.id)
+                  .map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => handleQuickSwitch(a.id)}
+                      className="w-full p-2.5 rounded-lg bg-canvas hover:bg-overlay border border-line flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {a.avatarUrl ? (
+                          <img src={a.avatarUrl} alt={a.username} className="w-6 h-6 rounded-full object-cover" />
+                        ) : (
+                          <div className="w-6 h-6 rounded-full bg-white/10 grid place-items-center text-[10px] font-bold">
+                            {(a.username[0] || 'U').toUpperCase()}
+                          </div>
+                        )}
+                        <span className="text-xs font-medium text-white truncate">@{a.username}</span>
+                      </div>
+                      <span className="text-[11px] text-slate-300 font-medium">Chuyển</span>
+                    </button>
+                  ))}
+              </div>
+            </div>
           )}
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="btn-primary w-full justify-center text-xs cursor-pointer"
-          >
-            Đóng bảng xác thực
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setAddingAccount(true)}
+              className="btn-primary flex-1 justify-center text-xs"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Đăng nhập thêm Account</span>
+            </button>
+            <button type="button" onClick={onClose} className="btn-secondary text-xs px-4">
+              Đóng
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
-          {/* Method Selector Tabs */}
-          <div className="grid grid-cols-2 p-1 rounded-xl bg-[#0E1017] border border-[#1E2230] text-xs font-semibold">
+          {user && (
             <button
               type="button"
-              onClick={() => { setLoginMethod('oauth'); setError(null); }}
-              className={`py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                loginMethod === 'oauth'
-                  ? 'bg-white text-black shadow-sm'
-                  : 'text-slate-400 hover:text-white'
+              onClick={() => {
+                setAddingAccount(false);
+                setError(null);
+              }}
+              className="text-xs text-slate-300 hover:text-white cursor-pointer"
+            >
+              ← Quay lại tài khoản @{user.username}
+            </button>
+          )}
+
+          <div className="grid grid-cols-3 p-1 rounded-lg bg-canvas border border-line text-xs font-semibold">
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMethod('web');
+                setError(null);
+              }}
+              className={`py-2 px-2 rounded-md flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                loginMethod === 'web' ? 'bg-[#5865F2] text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
-              <DiscordIcon className={`w-3.5 h-3.5 ${loginMethod === 'oauth' ? 'text-black' : 'text-slate-400'}`} />
-              <span>Discord OAuth2</span>
+              <Globe className="w-3.5 h-3.5" />
+              <span>Discord Web</span>
             </button>
             <button
               type="button"
-              onClick={() => { setLoginMethod('token'); setError(null); }}
-              className={`py-2 px-3 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                loginMethod === 'token'
-                  ? 'bg-[#72b991] text-[#111714] shadow-sm font-bold'
-                  : 'text-slate-400 hover:text-white'
+              onClick={() => {
+                setLoginMethod('qr');
+                setError(null);
+                cancelWebLogin();
+              }}
+              className={`py-2 px-2 rounded-md flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                loginMethod === 'qr' ? 'bg-[#5865F2] text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>Quét QR</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLoginMethod('token');
+                setError(null);
+                cancelWebLogin();
+              }}
+              className={`py-2 px-2 rounded-md flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                loginMethod === 'token' ? 'bg-[#5865F2] text-white' : 'text-slate-400 hover:text-white'
               }`}
             >
               <KeyRound className="w-3.5 h-3.5" />
-              <span>Token Discord</span>
+              <span>Token</span>
             </button>
           </div>
 
-          {loginMethod === 'oauth' ? (
-            /* Pure Discord OAuth2 Login Card */
-            <div className="p-4 rounded-xl bg-white/[0.04] border border-[#1E2230] space-y-3.5">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-white flex items-center justify-center shrink-0 shadow-sm">
-                  <DiscordIcon className="w-5 h-5 text-black" />
-                </div>
-                <div className="space-y-1">
-                  <h4 className="text-sm font-semibold text-white">
-                    Ủy quyền ứng dụng Discord (OAuth2)
-                  </h4>
-                  <p className="text-xs text-slate-300 leading-relaxed">
-                    Đăng nhập trực tiếp bằng tài khoản Discord của bạn (tự động điều hướng về màn hình ứng dụng an toàn).
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleDiscordOAuthRedirect}
-                className="w-full py-3 px-4 rounded-xl bg-white hover:bg-[#F2F3F5] text-black text-xs font-bold flex items-center justify-center gap-2.5 transition-all duration-150 active:scale-95 shadow-sm border border-white/40 cursor-pointer"
-              >
-                <DiscordIcon className="w-4 h-4 text-black shrink-0" />
-                <span>Đăng nhập bằng Discord OAuth2</span>
-                <ExternalLink className="w-3.5 h-3.5 opacity-60 ml-auto text-black" />
-              </button>
-            </div>
-          ) : (
-            /* Direct Token Login Form */
-            <form onSubmit={handleDirectTokenLogin} className="p-4 rounded-xl bg-white/[0.04] border border-[#1E2230] space-y-3.5">
-              <div className="space-y-1">
-                <label htmlFor="direct-token-input" className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <KeyRound className="w-3.5 h-3.5 text-[#72b991]" />
-                  <span>Dán User Token Discord</span>
-                </label>
-                <p className="text-[11px] text-slate-300 leading-relaxed">
-                  Đăng nhập tức thì 1 giây bằng Token cá nhân, không cần qua chuyển hướng hay DNS tên miền.
+          {loginMethod === 'web' ? (
+            <div className="space-y-3">
+              <div className="p-3.5 rounded-lg bg-canvas border border-line space-y-1.5">
+                <p className="text-xs font-semibold text-white">Đăng nhập trên trang Web Discord</p>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Mở cửa sổ <span className="font-mono text-slate-200">discord.com/login</span> để đăng nhập (hỗ trợ 2FA, Captcha) — app tự lấy Token &amp; xác thực qua <span className="font-mono">/users/@me</span>.
                 </p>
               </div>
-
+              {webStatus === 'pending' ? (
+                <div className="p-3 rounded-lg bg-[#5865F2]/10 border border-[#5865F2]/30 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs text-white font-medium">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#5865F2]" />
+                    <span>Đang chờ đăng nhập trên cửa sổ Discord Web...</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={startWebLogin}
+                      className="btn-secondary btn-sm text-xs"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>Mở lại web</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cancelWebLogin}
+                      className="btn-danger btn-sm text-xs ml-auto"
+                    >
+                      <X className="w-3 h-3" />
+                      <span>Hủy</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={startWebLogin}
+                  disabled={webStatus === 'starting'}
+                  className="btn-primary w-full justify-center text-xs"
+                >
+                  {webStatus === 'starting' ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Đang mở Discord Web...</span>
+                    </>
+                  ) : (
+                    <>
+                      <ExternalLink className="w-4 h-4" />
+                      <span>Mở Discord Web để đăng nhập</span>
+                    </>
+                  )}
+                </button>
+              )}
+              {webError && (
+                <p className="text-xs text-rose-300 flex items-start gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{webError}</span>
+                </p>
+              )}
+            </div>
+          ) : loginMethod === 'qr' ? (
+            <div className="p-4 rounded-lg bg-canvas border border-line flex flex-col items-center text-center space-y-3">
+              {qrStatus === 'loading' ? (
+                <Loader2 className="w-6 h-6 animate-spin text-white my-12" />
+              ) : qrStatus === 'captcha' && qrCaptcha ? (
+                <HCaptchaWidget
+                  sitekey={qrCaptcha.sitekey}
+                  rqdata={qrCaptcha.rqdata}
+                  onVerify={async (key) => {
+                    if (!qrSessionId) return;
+                    const st = await questApi.submitDiscordQRCaptcha(qrSessionId, key);
+                    if (st.status === 'completed' && st.token) {
+                      await finishTokenLogin(st.token, 'Đã thêm tài khoản QR', st.cookie);
+                    }
+                  }}
+                  onError={(msg) => setError(msg)}
+                />
+              ) : qrStatus === 'scanned' && qrScannedUser ? (
+                <div className="py-4 space-y-2 flex flex-col items-center">
+                  <Smartphone className="w-7 h-7 text-emerald-400" />
+                  <p className="text-sm font-semibold text-white">@{qrScannedUser.username}</p>
+                  <p className="text-xs text-emerald-400">Xác nhận trên điện thoại...</p>
+                </div>
+              ) : qrImage && qrStatus === 'pending' ? (
+                <div className="p-2 bg-white rounded-xl">
+                  <img src={qrImage} alt="QR Discord" className="w-40 h-40 block" />
+                </div>
+              ) : (
+                <button type="button" onClick={initQRLogin} className="btn-secondary btn-sm my-8">
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Tải lại QR</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <form onSubmit={handleDirectTokenLogin} className="space-y-3">
               <input
-                id="direct-token-input"
                 type="password"
                 value={tokenInput}
                 onChange={(e) => setTokenInput(e.target.value)}
-                placeholder="Dán mã Discord Token của bạn tại đây..."
+                placeholder="Dán mã Discord Token..."
                 className="input font-mono text-xs w-full"
                 autoComplete="off"
               />
-
               <button
                 type="submit"
                 disabled={tokenLoading || !tokenInput.trim()}
-                className="btn-primary w-full justify-center text-xs font-bold py-2.5 cursor-pointer disabled:opacity-50"
+                className="btn-primary w-full justify-center text-xs"
               >
-                {tokenLoading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Đang xác thực Token...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Đăng nhập ngay</span>
-                  </>
-                )}
+                {tokenLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                <span>Thêm &amp; Đăng nhập</span>
               </button>
             </form>
           )}
 
-          {/* Workflow Guide: Login First, Enter Tokens on Dash */}
-          <div className="p-3.5 rounded-lg bg-[#0E1017] border border-[#1E2230] space-y-2 text-xs">
-            <div className="font-semibold text-slate-200 flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-blue-400" />
-              <span>Quy trình hoạt động:</span>
-            </div>
-            <div className="space-y-1.5 text-slate-300">
-              <div className="flex items-start gap-2">
-                <span className="font-mono text-blue-300 font-bold">1.</span>
-                <span>Đăng nhập bằng Discord OAuth2 để kết nối tài khoản.</span>
-              </div>
-              <div className="flex items-start gap-2">
-                <span className="font-mono text-blue-300 font-bold">2.</span>
-                <span>Chuyển sang trung tâm điều khiển Dashboard để nhập Token Quest &amp; Token Stream.</span>
-              </div>
-            </div>
-          </div>
-
           {error && (
-            <p className="text-xs text-rose-300 flex items-start gap-1.5">
-              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/25 text-xs text-rose-300 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
-            </p>
-          )}
-
-          {oauthConfig?.discordBotInviteUrl && (
-            <div className="pt-2 border-t border-line">
-              <a
-                href={oauthConfig.discordBotInviteUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="w-full py-2 px-3 rounded-lg bg-raised hover:bg-overlay border border-line text-xs text-slate-300 hover:text-white flex items-center justify-center gap-2 transition-colors"
-              >
-                <PlusCircle className="w-3.5 h-3.5 text-blue-400" />
-                <span>Thêm Bot Arychi vào máy chủ Discord</span>
-              </a>
             </div>
           )}
         </div>

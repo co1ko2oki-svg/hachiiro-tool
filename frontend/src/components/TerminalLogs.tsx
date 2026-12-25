@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, Download, Search, Trash2 } from 'lucide-react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, Copy, Download, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { LogEntry } from '../types';
+import { questApi } from '../services/api';
 import { useToast } from './Toast';
-import { EmptyState, PageHeader, SegmentedControl, Switch } from './ui';
+import { EmptyState, PageHeader, SegmentedControl, StatusDot, Switch } from './ui';
 import { levelClass, levelLabel, parseLog } from '../utils/format';
 
 interface TerminalLogsProps {
@@ -12,12 +13,47 @@ interface TerminalLogsProps {
 
 type LevelFilter = 'all' | LogEntry['level'];
 
-export const TerminalLogs: React.FC<TerminalLogsProps> = ({ logs, onClear }) => {
+const TerminalLogsComponent: React.FC<TerminalLogsProps> = ({ logs, onClear }) => {
   const { toast } = useToast();
   const [filter, setFilter] = useState<LevelFilter>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
+  const [gwMetrics, setGwMetrics] = useState<any>(null);
+  const [reconnecting, setReconnecting] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    const poll = () => {
+      questApi
+        .getGatewayMetrics()
+        .then((m) => {
+          if (active) setGwMetrics(m);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const id = setInterval(poll, 3000);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, []);
+
+  const handleReconnectGateway = async () => {
+    setReconnecting(true);
+    try {
+      const tok = localStorage.getItem('hachiiro_discord_token') || '';
+      await questApi.reconnectGateway(tok);
+      toast.info('Đã gửi lệnh kết nối lại Discord Gateway');
+      const m = await questApi.getGatewayMetrics();
+      setGwMetrics(m);
+    } catch {
+      toast.error('Không thể kết nối lại Gateway');
+    } finally {
+      setReconnecting(false);
+    }
+  };
 
   const counts = useMemo(() => {
     const c = { info: 0, warn: 0, error: 0, success: 0 };
@@ -73,7 +109,7 @@ export const TerminalLogs: React.FC<TerminalLogsProps> = ({ logs, onClear }) => 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `arychi-system-logs-${new Date().toISOString().slice(0, 10)}.log`;
+    a.download = `hachiiro-tool-logs-${new Date().toISOString().slice(0, 10)}.log`;
     a.click();
     URL.revokeObjectURL(url);
     toast.success(`Đã tải xuống file nhật ký (${filteredLogs.length} dòng)`);
@@ -87,10 +123,14 @@ export const TerminalLogs: React.FC<TerminalLogsProps> = ({ logs, onClear }) => 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Nhật ký hệ thống"
-        description="Sự kiện trực tiếp từ Quest Engine (:3001) và StreamBot (:3000), nhận qua WebSocket."
+        title="Nhật ký & Gateway"
+        description="Theo dõi trạng thái Discord Gateway nâng cấp và sự kiện trực tiếp từ hệ thống."
         actions={
           <>
+            <button type="button" onClick={handleReconnectGateway} disabled={reconnecting} className="btn-secondary">
+              <RefreshCw className={`w-4 h-4 ${reconnecting ? 'animate-spin' : ''}`} />
+              Reconnect Gateway
+            </button>
             <button type="button" onClick={handleCopyAll} className="btn-secondary">
               <Copy className="w-4 h-4" />
               Sao chép
@@ -106,6 +146,45 @@ export const TerminalLogs: React.FC<TerminalLogsProps> = ({ logs, onClear }) => 
           </>
         }
       />
+
+      {gwMetrics && (
+        <div className="surface px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="inline-flex items-center gap-2 text-slate-200 font-semibold">
+              <Activity className="w-3.5 h-3.5 text-indigo-400" />
+              Gateway:
+              <StatusDot
+                tone={
+                  gwMetrics.currentState === 'READY'
+                    ? 'ok'
+                    : gwMetrics.currentState === 'DISCONNECTED'
+                    ? 'error'
+                    : 'warn'
+                }
+              />
+              <span>{gwMetrics.currentState}</span>
+            </span>
+            <span className="text-slate-400">
+              Ping: <span className="text-white">{gwMetrics.lastRttMs >= 0 ? `${gwMetrics.lastRttMs}ms` : '—'}</span>
+            </span>
+            <span className="text-slate-400">
+              Dial: <span className="text-white">{gwMetrics.lastDialMs >= 0 ? `${gwMetrics.lastDialMs}ms` : '—'}</span>
+            </span>
+            <span className="text-slate-400">
+              HB ACK: <span className="text-white">{gwMetrics.heartbeatAcks}/{gwMetrics.heartbeatsSent}</span>
+            </span>
+            <span className="text-slate-400">
+              Reconnect/Resume: <span className="text-white">{gwMetrics.totalReconnects}/{gwMetrics.totalResumes}</span>
+            </span>
+            <span className="text-slate-400">
+              Events/Queue: <span className="text-white">{gwMetrics.eventsDispatched} ({gwMetrics.eventQueueDepth})</span>
+            </span>
+          </div>
+          {gwMetrics.userTag && gwMetrics.userTag !== 'Not Logged In' && (
+            <span className="text-indigo-300">@{gwMetrics.userTag}</span>
+          )}
+        </div>
+      )}
 
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <SegmentedControl
@@ -152,7 +231,7 @@ export const TerminalLogs: React.FC<TerminalLogsProps> = ({ logs, onClear }) => 
         </div>
         <div
           ref={scrollRef}
-          className="h-[calc(100vh-340px)] min-h-[360px] overflow-y-auto font-mono text-xs leading-5"
+          className="h-[440px] overflow-y-auto font-mono text-xs leading-5"
           role="log"
           aria-live="polite"
         >
@@ -204,4 +283,5 @@ export const TerminalLogs: React.FC<TerminalLogsProps> = ({ logs, onClear }) => 
   );
 };
 
+export const TerminalLogs = memo(TerminalLogsComponent);
 export default TerminalLogs;

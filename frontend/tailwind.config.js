@@ -5,30 +5,34 @@ export default {
   theme: {
     extend: {
       colors: {
-        canvas: '#07080C',
-        raised: '#0E1017',
-        overlay: '#141722',
+        canvas: '#06080B',
+        raised: '#0B0F15',
+        overlay: '#111722',
         line: {
-          DEFAULT: '#1E2230',
-          strong: '#2E3448',
+          DEFAULT: '#1B2434',
+          strong: '#29374E',
         },
         brand: {
-          DEFAULT: '#2563EB',
-          hover: '#3B82F6',
-          muted: 'rgba(37, 99, 235, 0.14)',
-          text: '#93C5FD',
+          DEFAULT: '#10B981',
+          hover: '#059669',
+          muted: 'rgba(16, 185, 129, 0.14)',
+          text: '#6EE7B7',
+        },
+        cyber: {
+          DEFAULT: '#22D3EE',
+          muted: 'rgba(34, 211, 238, 0.14)',
         },
       },
       fontFamily: {
-        display: ['"Be Vietnam Pro"', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+        display: ['"Be Vietnam Pro"', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
         sans: ['"Be Vietnam Pro"', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'sans-serif'],
-        mono: ['"IBM Plex Mono"', 'ui-monospace', 'monospace'],
+        mono: ['"IBM Plex Mono"', 'Consolas', 'ui-monospace', 'monospace'],
       },
       fontSize: {
-        '2xs': ['12px', '18px'],
+        '2xs': ['11px', '16px'],
       },
       maxWidth: {
-        page: '1160px',
+        page: '1240px',
       },
     },
   },

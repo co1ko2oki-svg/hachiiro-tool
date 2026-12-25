@@ -1236,7 +1236,8 @@ func (s *Server) Start() error {
 	}
 
 	s.httpServer = &http.Server{
-		Addr:              fmt.Sprintf(":%d", port),
+		// Stream controls are local desktop IPC, not a public web service.
+		Addr:              fmt.Sprintf("127.0.0.1:%d", port),
 		Handler:           s.Handler(),
 		ReadTimeout:       15 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,

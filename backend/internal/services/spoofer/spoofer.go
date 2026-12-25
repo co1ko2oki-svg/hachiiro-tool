@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"arychi-web/backend/internal/config"
+	"arychi-web/backend/internal/security"
 	"github.com/google/uuid"
 )
 
@@ -241,10 +242,15 @@ func ResolveGamesFilePath() string {
 
 func LoadState() *State {
 	stateFile := ResolveStateFilePath()
+	keyDir := filepath.Dir(stateFile)
 	s := &State{UsedGames: []string{}}
 	data, err := os.ReadFile(stateFile)
 	if err == nil {
-		_ = json.Unmarshal(data, s)
+		if plain, openErr := security.OpenJSON(keyDir, data); openErr == nil {
+			_ = json.Unmarshal(plain, s)
+		} else {
+			_ = json.Unmarshal(data, s)
+		}
 		if s.UsedGames == nil {
 			s.UsedGames = []string{}
 		}
@@ -254,13 +260,17 @@ func LoadState() *State {
 
 func (s *State) Save() error {
 	stateFile := ResolveStateFilePath()
-	_ = os.MkdirAll(filepath.Dir(stateFile), 0755)
+	keyDir := filepath.Dir(stateFile)
+	_ = os.MkdirAll(keyDir, 0755)
 	if s.UsedGames == nil {
 		s.UsedGames = []string{}
 	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
+	}
+	if sealed, sealErr := security.SealJSON(keyDir, data); sealErr == nil {
+		return os.WriteFile(stateFile, sealed, 0600)
 	}
 	return os.WriteFile(stateFile, data, 0644)
 }

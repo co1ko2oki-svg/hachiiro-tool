@@ -3,6 +3,12 @@ chcp 65001 >nul
 title Biên dịch Arychi Go Backend
 cd /d "%~dp0.."
 
+echo [0/5] Dang build giao dien desktop...
+npm --prefix frontend run build
+if %errorlevel% neq 0 goto error
+if not exist backend\cmd\hachiiro\webui mkdir backend\cmd\hachiiro\webui
+xcopy /E /I /Y frontend\dist backend\cmd\hachiiro\webui >nul
+
 echo [1/5] Dang build quest-server...
 go build -o bin/quest-server.exe ./backend/cmd/quest
 if %errorlevel% neq 0 goto error
@@ -21,6 +27,10 @@ if %errorlevel% neq 0 goto error
 
 echo [5/5] Dang build spoofer...
 go build -o bin/spoofer.exe ./backend/cmd/spoofer
+if %errorlevel% neq 0 goto error
+
+echo [6/6] Dang build desktop native...
+go build -tags nativeui -trimpath -ldflags="-s -w -H=windowsgui -buildid=" -o HachiiroTool.exe ./backend/cmd/hachiiro
 if %errorlevel% neq 0 goto error
 
 echo.

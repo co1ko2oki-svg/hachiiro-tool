@@ -1,22 +1,16 @@
 {
-  "name": "arychi-web-suite",
+  "name": "hachiiro-desktop",
   "version": "2.0.0",
   "private": true,
-  "description": "Arychi Web Suite Workspace",
+  "description": "Hachiiro Tool Desktop Application",
   "scripts": {
-    "start": "node launcher.mjs",
-    "dev": "node launcher.mjs",
-    "frontend": "npm --prefix frontend run dev",
-    "build": "npm --prefix frontend run build",
-    "build:go": "node scripts/build.mjs",
-    "build:linux": "node scripts/build-linux.mjs",
-    "test:go": "go test -v ./backend/tests/...",
-    "vet:go": "go vet ./...",
-    "server": "go run ./backend/cmd/server",
-    "quest": "go run ./backend/cmd/quest",
-    "stream": "npm --prefix stream run start:node",
-    "build:stream": "npm --prefix stream run build",
-    "bot": "go run ./backend/cmd/bot",
-    "spoofer": "go run ./backend/cmd/spoofer"
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:frontend": "npm --prefix frontend run build",
+    "bundle:ui": "node scripts/bundle-desktop.mjs",
+    "build:exe": "go build -tags release -trimpath -ldflags=\"-s -w -H=windowsgui -buildid=\" -o HachiiroTool.exe ./backend/cmd/hachiiro",
+    "build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1",
+    "build:garble": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Garble",
+    "test:go": "go test -count=1 ./backend/tests/...",
+    "vet:go": "go vet ./backend/..."
   }
 }
