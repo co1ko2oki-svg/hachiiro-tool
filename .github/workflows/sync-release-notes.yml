@@ -17,6 +17,11 @@ jobs:
     steps:
       - name: Update v2.0.0 release notes without sha256 lines
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release edit v2.0.0 --repo "${{ github.repository }}" --notes $'## Hachiiro Tool v2.0.0\n\n- **Installer:** `HachiiroSetup.exe` (AES-256-GCM sealed + Garble obfuscated)\n- **Standalone:** `HachiiroTool.exe` (Garble obfuscated, zero-port desktop app)' || true
+          gh release edit v2.0.0 --repo "${{ github.repository }}" --notes-file - <<'EOF'
+          ## Hachiiro Tool v2.0.0
+
+          - **Installer:** `HachiiroSetup.exe` (AES-256-GCM sealed + Garble obfuscated)
+          - **Standalone:** `HachiiroTool.exe` (Garble obfuscated, zero-port desktop app)
+          EOF
