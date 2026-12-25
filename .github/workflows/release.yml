@@ -1,0 +1,66 @@
+name: Build & Publish GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '>=1.24'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Garble obfuscator
+        run: go install mvdan.cc/garble@latest
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Build obfuscated Tool & AES-256-GCM Setup Wizard
+        shell: pwsh
+        run: |
+          $env:PATH = "$(go env GOPATH)\bin;$env:PATH"
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -Setup
+
+      - name: Prepare Release Metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v" + ((Get-Content package.json -Raw | ConvertFrom-Json).version) }
+          $sha = (Get-FileHash -Path HachiiroTool.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $setupSha = (Get-FileHash -Path HachiiroSetup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          @"
+          ## Hachiiro Tool $tag
+
+          - **Installer:** ``HachiiroSetup.exe`` (AES-256-GCM sealed + Garble obfuscated, sha256: ``$setupSha``)
+          - **Standalone:** ``HachiiroTool.exe`` (Garble obfuscated, zero-port desktop app)
+          - **Verification:** ``sha256:$sha``
+          "@ | Set-Content -Path release-notes.md -Encoding UTF8
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Hachiiro Tool ${{ steps.meta.outputs.tag }}
+          body_path: release-notes.md
+          files: |
+            HachiiroTool.exe
+            HachiiroSetup.exe
+            release.json

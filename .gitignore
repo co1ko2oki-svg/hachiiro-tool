@@ -14,6 +14,7 @@ science_state.json.bak
 data/*.json
 data/*.json.bak
 !data/.gitkeep
+!data/games.json
 data/username_sniper/
 database/*.json
 database/*.vault
