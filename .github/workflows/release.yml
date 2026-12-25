@@ -43,15 +43,12 @@ jobs:
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v" + ((Get-Content package.json -Raw | ConvertFrom-Json).version) }
-          $sha = (Get-FileHash -Path HachiiroTool.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          $setupSha = (Get-FileHash -Path HachiiroSetup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "tag=$tag" >> $env:GITHUB_OUTPUT
           @"
           ## Hachiiro Tool $tag
 
-          - **Installer:** ``HachiiroSetup.exe`` (AES-256-GCM sealed + Garble obfuscated, sha256: ``$setupSha``)
+          - **Installer:** ``HachiiroSetup.exe`` (AES-256-GCM sealed + Garble obfuscated)
           - **Standalone:** ``HachiiroTool.exe`` (Garble obfuscated, zero-port desktop app)
-          - **Verification:** ``sha256:$sha``
           "@ | Set-Content -Path release-notes.md -Encoding UTF8
 
       - name: Publish GitHub Release

@@ -1,0 +1,22 @@
+name: Sync Release Notes
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/sync-release-notes.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-notes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update v2.0.0 release notes without sha256 lines
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release edit v2.0.0 --repo "${{ github.repository }}" --notes $'## Hachiiro Tool v2.0.0\n\n- **Installer:** `HachiiroSetup.exe` (AES-256-GCM sealed + Garble obfuscated)\n- **Standalone:** `HachiiroTool.exe` (Garble obfuscated, zero-port desktop app)' || true
